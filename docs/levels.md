@@ -2,6 +2,40 @@
 
 Each level adds one capability to the same contract. Move up when you feel the specific pain a level solves, not before. Every tool named here can be replaced by an equivalent one: what matters is the role it plays.
 
+## One card through the four levels
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Human
+    participant Card as Card (level 0 file or level 1 board)
+    participant Queue as Queue (level 2)
+    participant Planner
+    participant Worker as Worker (own branch)
+    participant Verifier
+    participant Vault as Vault (level 3)
+
+    Human->>Card: outcome, scope, acceptance, permissions
+    Card->>Queue: ready: dispatch
+    Queue->>Planner: read-only brief
+    Planner-->>Card: receipt: plan, risks, checks, named worker
+    loop until a verifier passes the commit
+        Queue->>Worker: brief from the card only
+        Worker-->>Card: receipt: commit, checks run, limits
+        Queue->>Verifier: the card and the commit, not the worker's conversation
+        alt a check fails
+            Verifier-->>Card: receipt: verified=failed, evidence
+        else every check passes
+            Verifier-->>Card: receipt: verified=yes
+        end
+    end
+    Human-->>Card: GO merge + exact commit
+    Card->>Vault: significant? one journal entry, memory: written
+    Card-->>Human: done
+```
+
+At level 0 the queue is you, or your orchestrator thread, and the vault can be a `decisions.md` file. Each step still leaves a receipt on the card.
+
 ## Level 0 — Files
 
 **Adds:** cards, receipts and decisions written next to the code.

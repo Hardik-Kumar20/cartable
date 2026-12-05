@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
 from cartable_cli.cards import blank_comments, iter_receipts, load_document, save_document
@@ -415,3 +416,20 @@ def _card_ready_to_close(project: Path) -> Path:
     )
     assert code == 0, err
     return path
+
+
+def test_root_named_cartable_with_nested_folder(tmp_path):
+    # A clone of this repository is a project root named "cartable".
+    project = tmp_path / "cartable"
+    shutil.copytree(REPO / "cartable", project / "cartable")
+    code, out, err = invoke(["--root", str(project), "check"])
+    assert code == 0, out + err
+
+
+def test_init_in_fresh_folder_named_cartable(tmp_path):
+    project = tmp_path / "cartable"
+    project.mkdir()
+    code, _out, err = invoke(["--root", str(project), "init"])
+    assert code == 0, err
+    assert (project / "cartable" / "cards").is_dir()
+    assert not (project / "cards").exists()

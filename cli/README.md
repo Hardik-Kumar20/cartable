@@ -15,7 +15,7 @@ cartable --help
 
 ## Where cards live
 
-`cartable` looks for a `cartable/` directory in the current working directory and its parents. Pass `--root` to name the project root (the directory that contains `cartable/`). If that path is already the `cartable/` directory, it is used as-is.
+`cartable` looks for a `cartable/` directory in the current working directory and its parents. Pass `--root` to name the project root (the directory that contains `cartable/`). If that path is already a `cartable/` directory (it holds `cards/`), it is used as-is.
 
 `init` creates the folder when it is missing. Outcome, scope, acceptance, rollback, and the `memory` field are written in the card file. The CLI records ids, status, permissions, and receipts, and lints the result.
 
