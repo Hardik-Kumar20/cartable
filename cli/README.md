@@ -77,7 +77,7 @@ cartable grant 0001 merge=8c41d07
 cartable grant 0001 implement=true
 ```
 
-`deploy` granted to `true` or to a sha requires a Rollback section that still has text after HTML comments are removed.
+`grant` refuses `deploy` (to `true` or to a sha) while the Rollback section is empty once HTML comments are removed. `check` reports the same problem when the card was edited by hand.
 
 ### status
 

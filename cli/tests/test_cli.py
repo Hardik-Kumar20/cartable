@@ -310,10 +310,22 @@ def test_done_without_memory_is_refused(project: Path, monkeypatch):
     assert re.search(r"\.md:\d+: done card: memory must be", out)
 
 
-def test_deploy_without_rollback_fails_check(project: Path):
+def test_grant_deploy_without_rollback_is_refused(project: Path):
     open_card(project)
     code, _out, err = invoke(["--root", str(project), "grant", "0001", "deploy=true"])
-    assert code == 0, err
+    assert code != 0
+    assert "Rollback" in err
+    card = next((project / "cartable" / "cards").glob("0001-*.md"))
+    assert "deploy: true" not in card.read_text(encoding="utf-8")
+
+
+def test_deploy_without_rollback_fails_check(project: Path):
+    open_card(project)
+    card = next((project / "cartable" / "cards").glob("0001-*.md"))
+    text = card.read_text(encoding="utf-8")
+    edited = re.sub(r"(?m)^(\s+deploy:\s*)false", r"\1true", text, count=1)
+    assert edited != text
+    card.write_text(edited, encoding="utf-8")
     code, out, err = invoke(["--root", str(project), "check", "0001"])
     assert code != 0
     assert err == ""

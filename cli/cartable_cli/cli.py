@@ -15,6 +15,8 @@ from cartable_cli.cards import (
     filename_title,
     find_card,
     grant_did,
+    has_content,
+    is_granted,
     iter_card_paths,
     iter_receipts,
     load_document,
@@ -25,6 +27,7 @@ from cartable_cli.cards import (
     render_receipt,
     resolve_layout,
     save_document,
+    section_info,
     slugify,
     template_bytes,
     today,
@@ -272,6 +275,10 @@ def cmd_grant(args: argparse.Namespace) -> None:
     _project, cartable = resolve_layout(args.root)
     path = find_card(cartable, args.card_id)
     doc = load_document(path)
+    if name == "deploy" and is_granted(value):
+        rollback = section_info(doc, "Rollback")
+        if rollback is None or not has_content(rollback[1], structured=False):
+            raise CartableError("refusing deploy: write the Rollback section first")
     doc.set_scalar(name, value, parent="permissions")
     result = value if isinstance(value, str) else ""
     block = render_receipt(
