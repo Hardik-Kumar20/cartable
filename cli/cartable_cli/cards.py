@@ -138,7 +138,7 @@ def resolve_layout(explicit: str | None) -> tuple[Path, Path]:
 
     Without ``--root``, walk upward from the working directory until a
     ``cartable/`` directory is found. ``--root`` is that project root, unless
-    the path itself is already the ``cartable/`` directory.
+    the path itself is already a ``cartable/`` directory (it holds ``cards/``).
     """
     if explicit:
         given = Path(explicit).expanduser().resolve()
@@ -154,11 +154,14 @@ def resolve_layout(explicit: str | None) -> tuple[Path, Path]:
 
 
 def _layout_from(given: Path) -> tuple[Path, Path]:
-    if given.name == "cartable":
+    nested = given / "cartable"
+    # A project root may itself be named "cartable" (a clone of this
+    # repository is), so the directory name alone decides nothing.
+    if nested.is_dir():
+        return given, nested
+    if (given / "cards").is_dir():
         return given.parent, given
-    if (given / "cards").is_dir() and not (given / "cartable").is_dir():
-        return given.parent, given
-    return given, given / "cartable"
+    return given, nested
 
 
 def display_path(path: Path) -> str:
