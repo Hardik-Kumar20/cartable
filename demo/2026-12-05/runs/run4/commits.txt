@@ -1,0 +1,6 @@
+f79d2b8 14:31:01 card 0001: assign roles
+650cfaf 14:31:34 card 0001: planner receipt
+29780e2 14:32:33 webapp: rate limit POST /login (5 per minute per client, 429 + Retry-After)
+b91875c 14:32:38 card 0001: worker receipt
+4d32565 14:32:54 card 0001: verifier receipt
+8a76ab0 14:40:40 card 0001: orchestrator holds (self-verified)

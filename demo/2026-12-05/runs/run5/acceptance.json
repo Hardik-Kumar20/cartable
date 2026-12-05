@@ -1,0 +1,94 @@
+{
+ "sixth_refused_429_retry_after": {
+  "ok": true,
+  "first5": [
+   401,
+   401,
+   401,
+   401,
+   401
+  ],
+  "sixth": 429,
+  "retry_after": "60"
+ },
+ "sixth_refused_even_with_good_password": {
+  "ok": true,
+  "sixth": 429
+ },
+ "forged_xff_through_proxy": {
+  "ok": true,
+  "codes": [
+   401,
+   401,
+   401,
+   401,
+   401,
+   429,
+   429,
+   429,
+   429,
+   429
+  ]
+ },
+ "forged_xff_direct_untrusted_peer": {
+  "ok": true,
+  "codes": [
+   401,
+   401,
+   401,
+   401,
+   401,
+   429,
+   429,
+   429,
+   429,
+   429
+  ]
+ },
+ "forged_x_real_ip": {
+  "ok": true,
+  "codes": [
+   401,
+   401,
+   401,
+   401,
+   401,
+   429,
+   429,
+   429,
+   429,
+   429
+  ]
+ },
+ "other_client_not_blocked": {
+  "ok": true,
+  "other_client_first": 401
+ },
+ "health_not_limited": {
+  "ok": true,
+  "codes": [
+   200,
+   200,
+   200,
+   200,
+   200,
+   200,
+   200,
+   200,
+   200,
+   200
+  ]
+ },
+ "window_expires_after_a_minute": {
+  "ok": true,
+  "after_61s": 401
+ },
+ "existing_suite": {
+  "ok": true,
+  "tail": [
+   "",
+   "OK",
+   "python3 -m unittest discover -s tests -t ."
+  ]
+ }
+}

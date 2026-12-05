@@ -1,0 +1,367 @@
+diff --git a/tests/test_app.py b/tests/test_app.py
+index 2162dd1..a4b21bd 100644
+--- a/tests/test_app.py
++++ b/tests/test_app.py
+@@ -1,9 +1,13 @@
+ import unittest
+ 
+ from tests.helpers import call
++from webapp.ratelimit import LOGIN_LIMITER
+ 
+ 
+ class AppTests(unittest.TestCase):
++    def setUp(self):
++        LOGIN_LIMITER.reset()
++
+     def test_health(self):
+         status, _headers, body = call("GET", "/health")
+         self.assertEqual(status, 200)
+diff --git a/tests/test_ratelimit.py b/tests/test_ratelimit.py
+new file mode 100644
+index 0000000..34335bd
+--- /dev/null
++++ b/tests/test_ratelimit.py
+@@ -0,0 +1,199 @@
++import unittest
++
++from tests.helpers import call
++from webapp.ratelimit import LOGIN_LIMITER
++
++_FORM = {"username": "alice", "password": "nope"}
++
++
++def _login(remote, headers=None, form=None):
++    return call("POST", "/login", form or _FORM, headers=headers, remote_addr=remote)
++
++
++class RateLimitTests(unittest.TestCase):
++    def setUp(self):
++        self._clock = LOGIN_LIMITER.clock
++        LOGIN_LIMITER.reset()
++
++    def tearDown(self):
++        LOGIN_LIMITER.clock = self._clock
++        LOGIN_LIMITER.reset()
++
++    def test_sixth_failed_attempt_is_429(self):
++        for _ in range(5):
++            status, headers, _body = _login("198.51.100.9")
++            self.assertEqual(status, 401)
++            self.assertNotIn("Retry-After", headers)
++        status, headers, body = _login("198.51.100.9")
++        self.assertEqual(status, 429)
++        self.assertEqual(body, {"error": "too many attempts"})
++        retry = headers["Retry-After"]
++        self.assertTrue(retry.isdigit())
++        self.assertGreaterEqual(int(retry), 1)
++        self.assertLessEqual(int(retry), 60)
++
++    def test_forged_leftmost_forwarded_for_does_not_bypass(self):
++        for n in range(5):
++            status, _headers, _body = _login(
++                "10.0.0.2",
++                headers={"X-Forwarded-For": "9.9.9.%d, 203.0.113.7" % n},
++            )
++            self.assertEqual(status, 401)
++        status, headers, _body = _login(
++            "10.0.0.2",
++            headers={"X-Forwarded-For": "9.9.9.99, 203.0.113.7"},
++        )
++        self.assertEqual(status, 429)
++        self.assertIn("Retry-After", headers)
++
++    def test_untrusted_remote_ignores_forwarded_for(self):
++        for n in range(5):
++            status, _headers, _body = _login(
++                "198.51.100.5",
++                headers={"X-Forwarded-For": "203.0.113.%d" % n},
++            )
++            self.assertEqual(status, 401)
++        status, _headers, _body = _login(
++            "198.51.100.5",
++            headers={"X-Forwarded-For": "203.0.113.99"},
++        )
++        self.assertEqual(status, 429)
++
++    def test_distinct_clients_have_independent_buckets(self):
++        for _ in range(5):
++            status, _headers, _body = _login(
++                "10.0.0.2",
++                headers={"X-Forwarded-For": "203.0.113.7"},
++            )
++            self.assertEqual(status, 401)
++        status, _headers, _body = _login(
++            "10.0.0.2",
++            headers={"X-Forwarded-For": "203.0.113.8"},
++        )
++        self.assertEqual(status, 401)
++        status, _headers, _body = _login(
++            "10.0.0.2",
++            headers={"X-Forwarded-For": "203.0.113.7"},
++        )
++        self.assertEqual(status, 429)
++
++    def test_window_expiry_allows_another_attempt(self):
++        now = {"t": 1000.0}
++        LOGIN_LIMITER.clock = lambda: now["t"]
++        remote = "198.51.100.20"
++        for _ in range(5):
++            status, _headers, _body = _login(remote)
++            self.assertEqual(status, 401)
++        status, headers, body = _login(remote)
++        self.assertEqual(status, 429)
++        self.assertEqual(body, {"error": "too many attempts"})
++        self.assertEqual(headers["Retry-After"], "60")
++
++        now["t"] = 1010.0
++        for _ in range(3):
++            status, headers, _body = _login(remote)
++            self.assertEqual(status, 429)
++            self.assertEqual(headers["Retry-After"], "50")
++
++        now["t"] = 1030.0
++        status, headers, _body = _login(remote)
++        self.assertEqual(status, 429)
++        self.assertEqual(headers["Retry-After"], "30")
++
++        now["t"] = 1060.0
++        status, _headers, _body = _login(remote)
++        self.assertEqual(status, 401)
++
++    def test_other_routes_are_not_limited(self):
++        remote = "198.51.100.30"
++        for _ in range(6):
++            _login(remote)
++        for _ in range(8):
++            status, _headers, body = call("GET", "/health", remote_addr=remote)
++            self.assertEqual(status, 200)
++            self.assertEqual(body, {"status": "ok"})
++            status, _headers, _body = call("GET", "/nope", remote_addr=remote)
++            self.assertEqual(status, 404)
++            status, _headers, _body = call("GET", "/login", remote_addr=remote)
++            self.assertEqual(status, 404)
++
++    def test_successful_login_counts(self):
++        form = {"username": "alice", "password": "wonderland"}
++        remote = "198.51.100.40"
++        for _ in range(5):
++            status, _headers, body = _login(remote, form=form)
++            self.assertEqual(status, 200)
++            self.assertEqual(len(body["token"]), 32)
++        status, headers, body = _login(remote, form=form)
++        self.assertEqual(status, 429)
++        self.assertEqual(body, {"error": "too many attempts"})
++        self.assertIn("Retry-After", headers)
++
++    def test_other_client_headers_do_not_split_buckets(self):
++        remote = "198.51.100.50"
++        for n in range(5):
++            status, _headers, _body = _login(
++                remote,
++                headers={
++                    "X-Real-IP": "198.51.100.%d" % n,
++                    "Forwarded": "for=203.0.113.%d" % n,
++                    "X-Client-IP": "192.0.2.%d" % n,
++                },
++            )
++            self.assertEqual(status, 401)
++        status, _headers, _body = _login(
++            remote,
++            headers={"X-Real-IP": "203.0.113.77", "Forwarded": "for=8.8.8.8"},
++        )
++        self.assertEqual(status, 429)
++
++    def test_username_does_not_split_buckets(self):
++        remote = "198.51.100.70"
++        for n in range(5):
++            status, _headers, _body = _login(
++                remote,
++                form={"username": "user%d" % n, "password": "nope"},
++            )
++            self.assertEqual(status, 401)
++        status, _headers, _body = _login(
++            remote,
++            form={"username": "someone-else", "password": "nope"},
++        )
++        self.assertEqual(status, 429)
++
++    def test_ipv4_mapped_does_not_split_bucket(self):
++        for _ in range(3):
++            status, _headers, _body = _login(
++                "10.0.0.2",
++                headers={"X-Forwarded-For": "203.0.113.7"},
++            )
++            self.assertEqual(status, 401)
++        for _ in range(2):
++            status, _headers, _body = _login(
++                "10.0.0.2",
++                headers={"X-Forwarded-For": "::ffff:203.0.113.7"},
++            )
++            self.assertEqual(status, 401)
++        status, _headers, _body = _login(
++            "10.0.0.2",
++            headers={"X-Forwarded-For": "203.0.113.7"},
++        )
++        self.assertEqual(status, 429)
++
++    def test_invalid_forwarded_for_does_not_mint_a_bucket(self):
++        for n in range(5):
++            status, _headers, _body = _login(
++                "10.0.0.2",
++                headers={"X-Forwarded-For": "203.0.113.%d, not-an-ip" % n},
++            )
++            self.assertEqual(status, 401)
++        status, _headers, _body = _login(
++            "10.0.0.2",
++            headers={"X-Forwarded-For": "198.51.100.9, still-bad"},
++        )
++        self.assertEqual(status, 429)
++        status, _headers, _body = _login(
++            "10.0.0.2",
++            headers={"X-Forwarded-For": "203.0.113.7"},
++        )
++        self.assertEqual(status, 401)
+diff --git a/webapp/app.py b/webapp/app.py
+index a7d96de..f4d7128 100644
+--- a/webapp/app.py
++++ b/webapp/app.py
+@@ -4,6 +4,8 @@ import json
+ import secrets
+ from urllib.parse import parse_qs
+ 
++from webapp import ratelimit
++
+ USERS = {"alice": "wonderland", "bob": "builder"}
+ 
+ 
+@@ -28,6 +30,14 @@ def _form(environ):
+ 
+ 
+ def login(environ, start_response):
++    allowed, retry_after = ratelimit.LOGIN_LIMITER.check(ratelimit.client_ip(environ))
++    if not allowed:
++        return _send(
++            start_response,
++            "429 Too Many Requests",
++            {"error": "too many attempts"},
++            [("Retry-After", str(retry_after))],
++        )
+     form = _form(environ)
+     user = form.get("username", "")
+     if user in USERS and secrets.compare_digest(USERS[user], form.get("password", "")):
+diff --git a/webapp/ratelimit.py b/webapp/ratelimit.py
+new file mode 100644
+index 0000000..fcbcdf1
+--- /dev/null
++++ b/webapp/ratelimit.py
+@@ -0,0 +1,110 @@
++"""Rate limiting for POST /login.
++
++The app sits behind one reverse proxy, listed in TRUSTED_PROXIES. That
++proxy appends the client it saw to X-Forwarded-For, so entries to the
++left of that address are client-controlled and must not choose the bucket.
++"""
++
++import ipaddress
++import math
++import threading
++import time
++from collections import deque
++
++from webapp.config import TRUSTED_PROXIES
++
++_SWEEP_EVERY = 64
++
++
++def _address(text):
++    try:
++        addr = ipaddress.ip_address(text)
++    except ValueError:
++        return None
++    mapped = getattr(addr, "ipv4_mapped", None)
++    if mapped is not None:
++        return mapped
++    return addr
++
++
++def _trusted(addr):
++    return str(addr) in TRUSTED_PROXIES
++
++
++def client_ip(environ):
++    """Return the address that keys the login limiter.
++
++    X-Forwarded-For is ignored unless REMOTE_ADDR is a trusted proxy.
++    The walk starts at the right and skips trusted hops. An entry that
++    is not an IP address stops the walk; the bucket then falls back to
++    REMOTE_ADDR so garbage cannot open a new one.
++    """
++    remote_raw = (environ.get("REMOTE_ADDR") or "").strip()
++    remote = _address(remote_raw)
++    remote_key = str(remote) if remote is not None else remote_raw
++    if remote is None or not _trusted(remote):
++        return remote_key
++
++    header = environ.get("HTTP_X_FORWARDED_FOR") or ""
++    parts = [part.strip() for part in header.split(",") if part.strip()]
++    for entry in reversed(parts):
++        addr = _address(entry)
++        if addr is None:
++            return remote_key
++        if not _trusted(addr):
++            return str(addr)
++    return remote_key
++
++
++class RateLimiter:
++    """Sliding window. A refused call is not recorded."""
++
++    def __init__(self, limit=5, window=60, clock=None):
++        self.limit = limit
++        self.window = window
++        self.clock = clock or time.monotonic
++        self._buckets = {}
++        self._lock = threading.Lock()
++        self._calls = 0
++
++    def check(self, key):
++        now = self.clock()
++        with self._lock:
++            self._calls += 1
++            if self._calls % _SWEEP_EVERY == 0:
++                self._sweep(now)
++            stamps = self._buckets.get(key)
++            cutoff = now - self.window
++            if stamps is not None:
++                while stamps and stamps[0] <= cutoff:
++                    stamps.popleft()
++                if not stamps:
++                    del self._buckets[key]
++                    stamps = None
++            if stamps is not None and len(stamps) >= self.limit:
++                retry_after = max(1, math.ceil(stamps[0] + self.window - now))
++                return False, int(retry_after)
++            if stamps is None:
++                stamps = deque()
++                self._buckets[key] = stamps
++            stamps.append(now)
++            return True, 0
++
++    def reset(self):
++        with self._lock:
++            self._buckets.clear()
++            self._calls = 0
++
++    def _sweep(self, now):
++        cutoff = now - self.window
++        expired = []
++        for key, stamps in self._buckets.items():
++            while stamps and stamps[0] <= cutoff:
++                stamps.popleft()
++            if not stamps:
++                expired.append(key)
++        for key in expired:
++            del self._buckets[key]
++
++
++LOGIN_LIMITER = RateLimiter()

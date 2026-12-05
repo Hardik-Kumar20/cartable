@@ -7,7 +7,7 @@ Cartable is small on purpose: one contract, a few documents, a command with no d
 - **An adapter for a harness you use.** Check which instruction file it really reads (and whether it follows imports), then add it to [`adapters/`](adapters/) with a note on how you verified it.
 - **A board adapter** (GitHub Projects, Linear, Plane, Kanboard…): columns for the states, receipts as comments, grant lines a tool can match. Describe it the way [docs/vikunja.md](docs/vikunja.md) does.
 - **Your own field report.** Run a few weeks of work through cards and publish the counts, with method and limits, like [docs/field-report.md](docs/field-report.md). Negative results are welcome.
-- **A run of the demo** in [demo/same-card-three-harnesses.md](demo/same-card-three-harnesses.md) with harnesses we have not tried.
+- **A run of the demo** ([protocol](demo/same-card-three-harnesses.md), [first results](demo/2026-12-05/)) with harnesses we have not tried, or with a harder card.
 - **Anything on the [roadmap](docs/roadmap.md).**
 
 Open an issue first for anything larger than a typo, using one of the [templates](.github/ISSUE_TEMPLATE/).

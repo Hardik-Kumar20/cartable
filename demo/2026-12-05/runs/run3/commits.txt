@@ -1,0 +1,8 @@
+541e78f 14:31:01 card 0001: assign roles
+a2c67af 14:31:36 card 0001: planner receipt
+3e55915 14:34:28 webapp: rate-limit POST /login (wip)
+c7c6c90 14:34:52 card 0001: worker receipt, in progress
+c7ea880 14:36:50 tests: rate-limit login (integration + unit)
+f5e8549 14:37:04 card 0001: worker receipt (tests done)
+483e73a 14:38:02 card 0001: verifier receipt (verified=yes)
+27bdd3f 14:40:40 card 0001: orchestrator closes

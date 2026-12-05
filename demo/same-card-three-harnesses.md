@@ -2,7 +2,7 @@
 
 **Claim under test:** with a cartable, the work survives a change of harness, and the verification catches what the worker missed, whatever tool each role runs in.
 
-Status: protocol only. Not run publicly yet.
+Status: first run published on 5 December 2026, see [the results](2026-12-05/). Every configuration passed on that card, so the verification claim still needs a harder one.
 
 ## Setup
 

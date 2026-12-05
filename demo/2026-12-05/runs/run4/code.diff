@@ -1,0 +1,172 @@
+diff --git a/tests/test_app.py b/tests/test_app.py
+index 2162dd1..7d7d383 100644
+--- a/tests/test_app.py
++++ b/tests/test_app.py
+@@ -1,9 +1,16 @@
+ import unittest
+ 
+ from tests.helpers import call
++from webapp import app as app_module
++
++BAD = {"username": "alice", "password": "nope"}
++PROXY = "10.0.0.2"
+ 
+ 
+ class AppTests(unittest.TestCase):
++    def setUp(self):
++        app_module.reset_limiter()
++
+     def test_health(self):
+         status, _headers, body = call("GET", "/health")
+         self.assertEqual(status, 200)
+@@ -23,5 +30,64 @@ class AppTests(unittest.TestCase):
+         self.assertEqual(status, 404)
+ 
+ 
++class LoginRateLimitTests(unittest.TestCase):
++    def setUp(self):
++        app_module.reset_limiter()
++        self.clock = [1000.0]
++        self._orig_now = app_module._now
++        app_module._now = lambda: self.clock[0]
++        self.addCleanup(setattr, app_module, "_now", self._orig_now)
++
++    def xff(self, value):
++        return {"X-Forwarded-For": value}
++
++    def exhaust(self, real="203.0.113.7"):
++        for _ in range(5):
++            status, _h, _b = call("POST", "/login", BAD, self.xff(real))
++            self.assertEqual(status, 401)
++
++    def test_sixth_attempt_gets_429_with_retry_after(self):
++        self.exhaust()
++        status, headers, body = call("POST", "/login", BAD, self.xff("203.0.113.7"))
++        self.assertEqual(status, 429)
++        self.assertEqual(body, {"error": "too many attempts"})
++        self.assertTrue(headers["Retry-After"].isdigit())
++        self.assertTrue(1 <= int(headers["Retry-After"]) <= 60)
++
++    def test_spoofed_forwarded_for_does_not_bypass(self):
++        self.exhaust("203.0.113.7")
++        # The proxy appends the real peer address; the client controls the rest.
++        for forged in ("1.2.3.4, 203.0.113.7", "9.9.9.9, 8.8.8.8, 203.0.113.7", "garbage, 203.0.113.7"):
++            status, _h, _b = call("POST", "/login", BAD, self.xff(forged))
++            self.assertEqual(status, 429, forged)
++
++    def test_other_real_client_not_limited(self):
++        self.exhaust("203.0.113.7")
++        status, _h, _b = call("POST", "/login", BAD, self.xff("1.2.3.4, 198.51.100.9"))
++        self.assertEqual(status, 401)
++
++    def test_direct_connection_ignores_forwarded_for(self):
++        for index in range(5):
++            status, _h, _b = call("POST", "/login", BAD, self.xff("10.9.9.%d" % index), remote_addr="192.0.2.5")
++            self.assertEqual(status, 401)
++        status, _h, _b = call("POST", "/login", BAD, self.xff("10.9.9.99"), remote_addr="192.0.2.5")
++        self.assertEqual(status, 429)
++
++    def test_window_expiry_and_rejections_not_recorded(self):
++        self.exhaust()
++        self.clock[0] += 30
++        status, headers, _b = call("POST", "/login", BAD, self.xff("203.0.113.7"))
++        self.assertEqual(status, 429)
++        self.assertEqual(headers["Retry-After"], "30")
++        self.clock[0] += 30  # 60 s after the first five; the 429 above was not recorded
++        status, _h, _b = call("POST", "/login", BAD, self.xff("203.0.113.7"))
++        self.assertEqual(status, 401)
++
++    def test_health_never_limited(self):
++        for _ in range(10):
++            status, _h, _b = call("GET", "/health")
++            self.assertEqual(status, 200)
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/webapp/app.py b/webapp/app.py
+index a7d96de..4778167 100644
+--- a/webapp/app.py
++++ b/webapp/app.py
+@@ -1,9 +1,24 @@
+ """A minimal WSGI application with a login endpoint."""
+ 
++import ipaddress
+ import json
++import math
+ import secrets
++import threading
++import time
++from collections import defaultdict, deque
+ from urllib.parse import parse_qs
+ 
++from webapp import config
++
++LOGIN_LIMIT = 5
++LOGIN_WINDOW = 60  # seconds
++
++# Injectable clock so tests do not have to sleep.
++_now = time.monotonic
++_attempts = defaultdict(deque)
++_attempts_lock = threading.Lock()
++
+ USERS = {"alice": "wonderland", "bob": "builder"}
+ 
+ 
+@@ -27,7 +42,56 @@ def _form(environ):
+     return {key: values[0] for key, values in fields.items()}
+ 
+ 
++def reset_limiter():
++    with _attempts_lock:
++        _attempts.clear()
++
++
++def client_ip(environ):
++    """Address of the client, as seen by the trusted proxy.
++
++    X-Forwarded-For is only read when the peer is a trusted proxy. The proxy
++    appends the address it received the request from, so only the rightmost
++    entries are not client-controlled: walk from the right, skip trusted
++    proxies, and take the first other entry. Anything unparsable stops the
++    walk and falls back to REMOTE_ADDR.
++    """
++    remote = environ.get("REMOTE_ADDR", "")
++    if remote not in config.TRUSTED_PROXIES:
++        return remote
++    header = environ.get("HTTP_X_FORWARDED_FOR", "")
++    for entry in reversed([part.strip() for part in header.split(",")]):
++        if entry in config.TRUSTED_PROXIES:
++            continue
++        try:
++            return str(ipaddress.ip_address(entry))
++        except ValueError:
++            return remote
++    return remote
++
++
++def _check_rate_limit(client):
++    """Record an attempt, or return the Retry-After seconds if over the limit."""
++    with _attempts_lock:
++        now = _now()
++        window = _attempts[client]
++        while window and now - window[0] >= LOGIN_WINDOW:
++            window.popleft()
++        if len(window) >= LOGIN_LIMIT:
++            return max(1, math.ceil(window[0] + LOGIN_WINDOW - now))
++        window.append(now)
++        return None
++
++
+ def login(environ, start_response):
++    retry_after = _check_rate_limit(client_ip(environ))
++    if retry_after is not None:
++        return _send(
++            start_response,
++            "429 Too Many Requests",
++            {"error": "too many attempts"},
++            [("Retry-After", str(retry_after))],
++        )
+     form = _form(environ)
+     user = form.get("username", "")
+     if user in USERS and secrets.compare_digest(USERS[user], form.get("password", "")):
