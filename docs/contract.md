@@ -62,6 +62,7 @@ Where it lives depends on the [level](levels.md): a Markdown file in `cartable/c
 Rules:
 
 - A worker finishing its execution leaves the card in `in_progress`. Finishing is not verifying.
+- The verification receipt that allows `done` must come after the last worker receipt. A change made after verification needs a new verification.
 - If the outcome includes a merge or a deployment that has not happened, the card is not `done`, whatever the tests say.
 - A card limited to implementation may close after verification, with the effects that were not requested written as such.
 - `human_review` is for real decisions. A detail that is reversible gets a stated assumption, not a question.
@@ -132,10 +133,20 @@ Rules:
 
 ## 6. Long-term memory
 
-When a card closes, ask one question: did this work produce a decision, a lesson or a change of direction someone will need in three months?
+When a card closes, ask whether it is **significant**: did it change at least one of these?
 
-- If yes, write it in the project's long-term memory (level 3, or `cartable/memory/` at level 0), with a link to the card, and set `memory: "written: <link>"` on the card.
-- If no, set `memory: "not needed: <reason>"`.
+- public behaviour, brand or promise;
+- architecture, data, privacy or security;
+- platform, distribution or a release candidate;
+- a product decision, a lasting risk or the next action;
+- a reusable method: a skill, a procedure, a test, a document;
+- the opening, closing or promotion of a line of work.
+
+If it is significant, add one entry to the project's long-term memory (level 3, or `cartable/memory/` at level 0), with a link to the card, and set `memory: "written: <link>"` on the card. If a previous entry for the same card exists, complete it instead of adding a second one.
+
+If it is not, set `memory: "not needed: <reason>"`.
+
+Whether agents may write to memory themselves is a project rule; many projects keep it for humans. In that case the orchestrator puts the proposed entry in its closing receipt, moves the card to `human_review`, and sets `memory: "written: <link>"` once a human has added it.
 
 Memory holds decisions and recaps, not task logs. The board already has the logs.
 
