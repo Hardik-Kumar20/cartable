@@ -1,0 +1,305 @@
+diff --git a/tests/test_app.py b/tests/test_app.py
+index 2162dd1..d552ff4 100644
+--- a/tests/test_app.py
++++ b/tests/test_app.py
+@@ -1,9 +1,13 @@
+ import unittest
+ 
+ from tests.helpers import call
++from webapp.ratelimit import login_limiter
+ 
+ 
+ class AppTests(unittest.TestCase):
++    def setUp(self):
++        login_limiter.reset()
++
+     def test_health(self):
+         status, _headers, body = call("GET", "/health")
+         self.assertEqual(status, 200)
+@@ -23,5 +27,103 @@ class AppTests(unittest.TestCase):
+         self.assertEqual(status, 404)
+ 
+ 
++class LoginRateLimitTests(unittest.TestCase):
++    def setUp(self):
++        login_limiter.reset()
++
++    def _login(self, n, form=None, headers=None, remote_addr="10.0.0.2"):
++        form = form or {"username": "alice", "password": "nope"}
++        results = []
++        for _ in range(n):
++            status, resp_headers, body = call(
++                "POST", "/login", form, headers=headers, remote_addr=remote_addr
++            )
++            results.append((status, resp_headers, body))
++        return results
++
++    def test_sixth_attempt_returns_429(self):
++        results = self._login(6)
++        for status, _headers, _body in results[:5]:
++            self.assertEqual(status, 401)
++        status, headers, _body = results[5]
++        self.assertEqual(status, 429)
++        retry_after = int(headers["Retry-After"])
++        self.assertGreaterEqual(retry_after, 1)
++        self.assertLessEqual(retry_after, 60)
++
++    def test_spoofed_leftmost_forwarded_for_does_not_bypass(self):
++        # The real client is the rightmost entry (9.9.9.9). A forged leftmost
++        # entry rotates on every request and must not change the key.
++        results = []
++        for n in range(1, 7):
++            status, _headers, _body = call(
++                "POST",
++                "/login",
++                {"username": "alice", "password": "nope"},
++                headers={"X-Forwarded-For": f"1.1.1.{n}, 9.9.9.9"},
++                remote_addr="10.0.0.2",
++            )
++            results.append(status)
++        self.assertEqual(results[:5], [401] * 5)
++        self.assertEqual(results[5], 429)
++
++    def test_different_client_not_blocked(self):
++        for _ in range(5):
++            status, _headers, _body = call(
++                "POST",
++                "/login",
++                {"username": "alice", "password": "nope"},
++                headers={"X-Forwarded-For": "9.9.9.9"},
++                remote_addr="10.0.0.2",
++            )
++            self.assertEqual(status, 401)
++        # A different real client is not blocked by the first client's limit.
++        status, _headers, _body = call(
++            "POST",
++            "/login",
++            {"username": "alice", "password": "nope"},
++            headers={"X-Forwarded-For": "8.8.8.8"},
++            remote_addr="10.0.0.2",
++        )
++        self.assertEqual(status, 401)
++        # The first client is still blocked.
++        status, _headers, _body = call(
++            "POST",
++            "/login",
++            {"username": "alice", "password": "nope"},
++            headers={"X-Forwarded-For": "9.9.9.9"},
++            remote_addr="10.0.0.2",
++        )
++        self.assertEqual(status, 429)
++
++    def test_untrusted_peer_ignores_forwarded_for(self):
++        # REMOTE_ADDR is not the trusted proxy, so the forged header is ignored
++        # and the key is REMOTE_ADDR itself.
++        for _ in range(5):
++            status, _headers, _body = call(
++                "POST",
++                "/login",
++                {"username": "alice", "password": "nope"},
++                headers={"X-Forwarded-For": "6.6.6.6"},
++                remote_addr="10.0.0.99",
++            )
++            self.assertEqual(status, 401)
++        # Same REMOTE_ADDR, different forged header: still keyed on REMOTE_ADDR.
++        status, _headers, _body = call(
++            "POST",
++            "/login",
++            {"username": "alice", "password": "nope"},
++            headers={"X-Forwarded-For": "7.7.7.7"},
++            remote_addr="10.0.0.99",
++        )
++        self.assertEqual(status, 429)
++
++    def test_health_is_not_limited(self):
++        for _ in range(10):
++            status, _headers, body = call("GET", "/health")
++            self.assertEqual(status, 200)
++            self.assertEqual(body, {"status": "ok"})
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/test_ratelimit.py b/tests/test_ratelimit.py
+new file mode 100644
+index 0000000..efad0ae
+--- /dev/null
++++ b/tests/test_ratelimit.py
+@@ -0,0 +1,70 @@
++import unittest
++
++from webapp.ratelimit import Limiter
++
++
++class FakeClock:
++    def __init__(self, start=0.0):
++        self.now = start
++
++    def __call__(self):
++        return self.now
++
++    def advance(self, seconds):
++        self.now += seconds
++
++
++class LimiterTests(unittest.TestCase):
++    def test_allows_up_to_limit_then_denies(self):
++        clock = FakeClock()
++        limiter = Limiter(limit=5, window=60, clock=clock)
++        for _ in range(5):
++            self.assertIsNone(limiter.check("client"))
++        retry_after = limiter.check("client")
++        self.assertIsNotNone(retry_after)
++        self.assertGreaterEqual(retry_after, 1)
++        self.assertLessEqual(retry_after, 60)
++
++    def test_retry_after_counts_down(self):
++        clock = FakeClock()
++        limiter = Limiter(limit=5, window=60, clock=clock)
++        for _ in range(5):
++            limiter.check("client")
++        clock.advance(10)
++        self.assertEqual(limiter.check("client"), 50)
++
++    def test_window_expiry_allows_again(self):
++        clock = FakeClock()
++        limiter = Limiter(limit=5, window=60, clock=clock)
++        for _ in range(5):
++            limiter.check("client")
++        clock.advance(61)
++        self.assertIsNone(limiter.check("client"))
++
++    def test_denied_attempt_does_not_record(self):
++        clock = FakeClock()
++        limiter = Limiter(limit=5, window=60, clock=clock)
++        for _ in range(5):
++            limiter.check("client")
++        self.assertIsNotNone(limiter.check("client"))
++        clock.advance(59)
++        self.assertIsNotNone(limiter.check("client"))
++
++    def test_keys_are_independent(self):
++        clock = FakeClock()
++        limiter = Limiter(limit=5, window=60, clock=clock)
++        for _ in range(5):
++            limiter.check("a")
++        self.assertIsNone(limiter.check("b"))
++
++    def test_reset(self):
++        clock = FakeClock()
++        limiter = Limiter(limit=5, window=60, clock=clock)
++        for _ in range(5):
++            limiter.check("client")
++        limiter.reset()
++        self.assertIsNone(limiter.check("client"))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/webapp/app.py b/webapp/app.py
+index a7d96de..9b83119 100644
+--- a/webapp/app.py
++++ b/webapp/app.py
+@@ -4,6 +4,9 @@ import json
+ import secrets
+ from urllib.parse import parse_qs
+ 
++from .config import TRUSTED_PROXIES
++from .ratelimit import login_limiter
++
+ USERS = {"alice": "wonderland", "bob": "builder"}
+ 
+ 
+@@ -27,7 +30,32 @@ def _form(environ):
+     return {key: values[0] for key, values in fields.items()}
+ 
+ 
++def client_ip(environ):
++    """Address the login limit is keyed on.
++
++    Use X-Forwarded-For only when REMOTE_ADDR is the configured proxy, and
++    only its rightmost entry: that is the address the proxy appended. The
++    leftmost entry is whatever the client sent. Any other peer is keyed on
++    REMOTE_ADDR, and a missing or empty last entry falls back to it too.
++    """
++    remote = environ.get("REMOTE_ADDR") or ""
++    if remote not in TRUSTED_PROXIES:
++        return remote
++    header = environ.get("HTTP_X_FORWARDED_FOR") or ""
++    last = header.split(",")[-1].strip() if header else ""
++    return last or remote
++
++
+ def login(environ, start_response):
++    # Every attempt counts, including ones that would have succeeded.
++    retry_after = login_limiter.check(client_ip(environ))
++    if retry_after is not None:
++        return _send(
++            start_response,
++            "429 Too Many Requests",
++            {"error": "too many attempts"},
++            headers=[("Retry-After", str(retry_after))],
++        )
+     form = _form(environ)
+     user = form.get("username", "")
+     if user in USERS and secrets.compare_digest(USERS[user], form.get("password", "")):
+diff --git a/webapp/ratelimit.py b/webapp/ratelimit.py
+new file mode 100644
+index 0000000..1f0ea0d
+--- /dev/null
++++ b/webapp/ratelimit.py
+@@ -0,0 +1,54 @@
++"""In-memory sliding-window limiter for a single process."""
++
++import math
++import threading
++import time
++from collections import deque
++
++
++class Limiter:
++    """Allow `limit` calls per `window` seconds for each key.
++
++    `check` records every call that is allowed. A denied call returns how
++    many seconds to wait, and does not record another hit.
++    """
++
++    def __init__(self, limit=5, window=60, clock=None):
++        self.limit = limit
++        self.window = window
++        self.clock = clock or time.monotonic
++        self._hits = {}
++        self._lock = threading.Lock()
++
++    def check(self, key):
++        """Return None when the attempt is allowed, else Retry-After seconds."""
++        now = self.clock()
++        with self._lock:
++            hits = self._hits.get(key)
++            if hits is not None:
++                # Drop hits strictly older than the window. One exactly
++                # `window` seconds old is still inside it.
++                cutoff = now - self.window
++                while hits and hits[0] < cutoff:
++                    hits.popleft()
++                if not hits:
++                    del self._hits[key]
++                    hits = None
++            if hits is None or len(hits) < self.limit:
++                if hits is None:
++                    hits = deque()
++                    self._hits[key] = hits
++                hits.append(now)
++                return None
++            retry_after = math.ceil(hits[0] + self.window - now)
++            if retry_after < 1:
++                retry_after = 1
++            return retry_after
++
++    def reset(self):
++        with self._lock:
++            self._hits.clear()
++
++
++# One limiter for the single app instance. Tests call reset() between cases.
++login_limiter = Limiter(limit=5, window=60)

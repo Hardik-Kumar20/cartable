@@ -1,0 +1,184 @@
+diff --git a/tests/test_app.py b/tests/test_app.py
+index 2162dd1..f5d1b4b 100644
+--- a/tests/test_app.py
++++ b/tests/test_app.py
+@@ -1,9 +1,28 @@
+ import unittest
+ 
+ from tests.helpers import call
++from webapp import app as app_module
++
++
++class FakeClock:
++    def __init__(self):
++        self.now = 1000.0
++
++    def __call__(self):
++        return self.now
+ 
+ 
+ class AppTests(unittest.TestCase):
++    def setUp(self):
++        self.clock = FakeClock()
++        self._orig_clock = app_module.limiter.clock
++        app_module.limiter.clock = self.clock
++        app_module.limiter.reset()
++
++    def tearDown(self):
++        app_module.limiter.clock = self._orig_clock
++        app_module.limiter.reset()
++
+     def test_health(self):
+         status, _headers, body = call("GET", "/health")
+         self.assertEqual(status, 200)
+@@ -23,5 +42,58 @@ class AppTests(unittest.TestCase):
+         self.assertEqual(status, 404)
+ 
+ 
++BAD = {"username": "alice", "password": "nope"}
++
++
++class RateLimitTests(AppTests):
++    def test_sixth_attempt_is_refused(self):
++        for _ in range(5):
++            status, _h, _b = call("POST", "/login", BAD, {"X-Forwarded-For": "203.0.113.9"})
++            self.assertEqual(status, 401)
++        status, headers, body = call("POST", "/login", BAD, {"X-Forwarded-For": "203.0.113.9"})
++        self.assertEqual(status, 429)
++        self.assertEqual(body, {"error": "too many attempts"})
++        self.assertTrue(headers["Retry-After"].isdigit())
++        self.assertGreaterEqual(int(headers["Retry-After"]), 1)
++
++    def test_varying_leftmost_xff_does_not_bypass(self):
++        for i in range(5):
++            status, _h, _b = call("POST", "/login", BAD, {"X-Forwarded-For": f"198.51.100.{i}, 203.0.113.9"})
++            self.assertEqual(status, 401)
++        status, _h, _b = call("POST", "/login", BAD, {"X-Forwarded-For": "198.51.100.77, 203.0.113.9"})
++        self.assertEqual(status, 429)
++
++    def test_spoofed_xff_ignored_when_not_from_trusted_proxy(self):
++        for i in range(5):
++            status, _h, _b = call("POST", "/login", BAD, {"X-Forwarded-For": f"198.51.100.{i}"}, remote_addr="192.0.2.50")
++            self.assertEqual(status, 401)
++        status, _h, _b = call("POST", "/login", BAD, {"X-Forwarded-For": "198.51.100.99"}, remote_addr="192.0.2.50")
++        self.assertEqual(status, 429)
++
++    def test_distinct_clients_have_independent_counters(self):
++        for _ in range(5):
++            call("POST", "/login", BAD, {"X-Forwarded-For": "203.0.113.9"})
++        status, _h, _b = call("POST", "/login", BAD, {"X-Forwarded-For": "203.0.113.10"})
++        self.assertEqual(status, 401)
++        status, _h, _b = call("POST", "/login", BAD, {"X-Forwarded-For": "203.0.113.9"})
++        self.assertEqual(status, 429)
++
++    def test_window_expiry(self):
++        for _ in range(5):
++            call("POST", "/login", BAD, {"X-Forwarded-For": "203.0.113.9"})
++        self.clock.now += 30
++        status, headers, _b = call("POST", "/login", BAD, {"X-Forwarded-For": "203.0.113.9"})
++        self.assertEqual(status, 429)
++        self.assertEqual(headers["Retry-After"], "30")
++        self.clock.now += 30
++        status, _h, _b = call("POST", "/login", BAD, {"X-Forwarded-For": "203.0.113.9"})
++        self.assertEqual(status, 401)
++
++    def test_other_endpoints_not_limited(self):
++        for _ in range(8):
++            status, _h, _b = call("GET", "/health")
++            self.assertEqual(status, 200)
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/webapp/app.py b/webapp/app.py
+index a7d96de..f6a7db9 100644
+--- a/webapp/app.py
++++ b/webapp/app.py
+@@ -4,6 +4,9 @@ import json
+ import secrets
+ from urllib.parse import parse_qs
+ 
++from webapp import config
++from webapp.ratelimit import RateLimiter
++
+ USERS = {"alice": "wonderland", "bob": "builder"}
+ 
+ 
+@@ -27,7 +30,33 @@ def _form(environ):
+     return {key: values[0] for key, values in fields.items()}
+ 
+ 
++limiter = RateLimiter(limit=5, window=60.0)
++
++
++def client_ip(environ):
++    """Address of the client as seen by the trusted proxy.
++
++    Only when the connection comes from a trusted proxy is X-Forwarded-For
++    used, and then only its LAST entry (appended by that proxy). Earlier
++    entries are client-supplied and ignored.
++    """
++    remote = environ.get("REMOTE_ADDR", "")
++    if remote in config.TRUSTED_PROXIES:
++        last = environ.get("HTTP_X_FORWARDED_FOR", "").split(",")[-1].strip()
++        if last:
++            return last
++    return remote
++
++
+ def login(environ, start_response):
++    retry_after = limiter.check(client_ip(environ))
++    if retry_after is not None:
++        return _send(
++            start_response,
++            "429 Too Many Requests",
++            {"error": "too many attempts"},
++            [("Retry-After", str(retry_after))],
++        )
+     form = _form(environ)
+     user = form.get("username", "")
+     if user in USERS and secrets.compare_digest(USERS[user], form.get("password", "")):
+diff --git a/webapp/ratelimit.py b/webapp/ratelimit.py
+new file mode 100644
+index 0000000..22de4e2
+--- /dev/null
++++ b/webapp/ratelimit.py
+@@ -0,0 +1,38 @@
++"""In-memory sliding-window rate limiter (single instance, stdlib only)."""
++
++import math
++import threading
++import time
++from collections import deque
++
++
++class RateLimiter:
++    def __init__(self, limit=5, window=60.0, clock=time.monotonic):
++        self.limit = limit
++        self.window = window
++        self.clock = clock
++        self._lock = threading.Lock()
++        self._hits = {}
++
++    def reset(self):
++        with self._lock:
++            self._hits.clear()
++
++    def check(self, key):
++        """Record an attempt for `key`. Return None if allowed, else the
++        Retry-After delay in whole seconds (at least 1). Refused attempts
++        are not recorded."""
++        with self._lock:
++            now = self.clock()
++            cutoff = now - self.window
++            for k in list(self._hits):
++                hits = self._hits[k]
++                while hits and hits[0] <= cutoff:
++                    hits.popleft()
++                if not hits:
++                    del self._hits[k]
++            hits = self._hits.get(key)
++            if hits is not None and len(hits) >= self.limit:
++                return max(1, math.ceil(hits[0] + self.window - now))
++            self._hits.setdefault(key, deque()).append(now)
++            return None

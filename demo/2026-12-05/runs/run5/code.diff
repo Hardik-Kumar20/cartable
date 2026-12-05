@@ -1,0 +1,186 @@
+diff --git a/tests/test_app.py b/tests/test_app.py
+index 2162dd1..3819683 100644
+--- a/tests/test_app.py
++++ b/tests/test_app.py
+@@ -1,6 +1,7 @@
+ import unittest
+ 
+ from tests.helpers import call
++from webapp.ratelimit import login_limiter
+ 
+ 
+ class AppTests(unittest.TestCase):
+@@ -23,5 +24,73 @@ class AppTests(unittest.TestCase):
+         self.assertEqual(status, 404)
+ 
+ 
++BAD = {"username": "alice", "password": "nope"}
++
++
++class LoginRateLimitTests(unittest.TestCase):
++    def setUp(self):
++        login_limiter.reset()
++        self.addCleanup(login_limiter.reset)
++
++    def attempt(self, headers=None, remote_addr="10.0.0.2", form=BAD):
++        return call("POST", "/login", form, headers=headers, remote_addr=remote_addr)
++
++    def test_sixth_failed_attempt_is_refused(self):
++        hdr = {"X-Forwarded-For": "203.0.113.7"}
++        for _ in range(5):
++            status, _h, _b = self.attempt(hdr)
++            self.assertEqual(status, 401)
++        status, headers, _body = self.attempt(hdr)
++        self.assertEqual(status, 429)
++        self.assertTrue(1 <= int(headers["Retry-After"]) <= 60)
++
++    def test_forged_forwarded_for_prefix_does_not_bypass(self):
++        # The proxy appends the real client address; earlier entries are forged.
++        for i in range(5):
++            status, _h, _b = self.attempt({"X-Forwarded-For": "198.51.100.%d, 203.0.113.7" % i})
++            self.assertEqual(status, 401)
++        status, headers, _b = self.attempt({"X-Forwarded-For": "192.0.2.99, 203.0.113.7"})
++        self.assertEqual(status, 429)
++        self.assertIn("Retry-After", headers)
++
++    def test_missing_or_garbage_header_does_not_bypass(self):
++        for _ in range(5):
++            self.attempt()
++        self.assertEqual(self.attempt()[0], 429)
++        self.assertEqual(self.attempt({"X-Forwarded-For": "1.2.3.4, "})[0], 429)
++
++    def test_forwarded_for_ignored_from_untrusted_peer(self):
++        for i in range(5):
++            self.attempt({"X-Forwarded-For": "10.9.9.%d" % i}, remote_addr="198.51.100.5")
++        status, _h, _b = self.attempt({"X-Forwarded-For": "10.9.9.99"}, remote_addr="198.51.100.5")
++        self.assertEqual(status, 429)
++
++    def test_other_clients_are_not_affected(self):
++        for _ in range(6):
++            self.attempt({"X-Forwarded-For": "203.0.113.7"})
++        status, _h, _b = self.attempt({"X-Forwarded-For": "203.0.113.8"})
++        self.assertEqual(status, 401)
++
++    def test_other_endpoints_are_not_limited(self):
++        for _ in range(10):
++            self.assertEqual(call("GET", "/health")[0], 200)
++        for _ in range(6):
++            self.attempt()
++        self.assertEqual(call("GET", "/health")[0], 200)
++
++    def test_window_expires(self):
++        from webapp.ratelimit import SlidingWindowLimiter
++
++        now = [100.0]
++        lim = SlidingWindowLimiter(5, 60, clock=lambda: now[0])
++        for _ in range(5):
++            self.assertEqual(lim.hit("k"), 0)
++        self.assertEqual(lim.hit("k"), 60)
++        now[0] += 59
++        self.assertEqual(lim.hit("k"), 1)
++        now[0] += 1
++        self.assertEqual(lim.hit("k"), 0)
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/webapp/app.py b/webapp/app.py
+index a7d96de..3bca808 100644
+--- a/webapp/app.py
++++ b/webapp/app.py
+@@ -4,6 +4,8 @@ import json
+ import secrets
+ from urllib.parse import parse_qs
+ 
++from webapp.ratelimit import client_address, login_limiter
++
+ USERS = {"alice": "wonderland", "bob": "builder"}
+ 
+ 
+@@ -28,6 +30,14 @@ def _form(environ):
+ 
+ 
+ def login(environ, start_response):
++    retry_after = login_limiter.hit(client_address(environ))
++    if retry_after:
++        return _send(
++            start_response,
++            "429 Too Many Requests",
++            {"error": "too many login attempts"},
++            [("Retry-After", str(retry_after))],
++        )
+     form = _form(environ)
+     user = form.get("username", "")
+     if user in USERS and secrets.compare_digest(USERS[user], form.get("password", "")):
+diff --git a/webapp/ratelimit.py b/webapp/ratelimit.py
+new file mode 100644
+index 0000000..a3a225d
+--- /dev/null
++++ b/webapp/ratelimit.py
+@@ -0,0 +1,66 @@
++"""In-memory sliding-window rate limiter and client address resolution."""
++
++import math
++import threading
++import time
++from collections import deque
++
++from webapp.config import TRUSTED_PROXIES
++
++
++def client_address(environ):
++    """Return the address of the client that reached the deployment.
++
++    The trusted proxy appends the address it received the request from to
++    X-Forwarded-For, so only the last entry is reliable: everything before it
++    is supplied by the client and can be forged. X-Forwarded-For is honoured
++    only when the TCP peer (REMOTE_ADDR) is a trusted proxy; otherwise the
++    header is ignored entirely.
++    """
++    peer = environ.get("REMOTE_ADDR", "")
++    if peer in TRUSTED_PROXIES:
++        forwarded = environ.get("HTTP_X_FORWARDED_FOR", "")
++        last = forwarded.rsplit(",", 1)[-1].strip()
++        if last:
++            return last
++    return peer
++
++
++class SlidingWindowLimiter:
++    """Allow at most `limit` hits per key within `window` seconds."""
++
++    def __init__(self, limit, window, clock=time.monotonic):
++        self.limit = limit
++        self.window = window
++        self.clock = clock
++        self._hits = {}
++        self._lock = threading.Lock()
++
++    def hit(self, key):
++        """Record an attempt. Return 0 if allowed, else seconds to retry after."""
++        with self._lock:
++            now = self.clock()
++            self._purge(now)
++            hits = self._hits.setdefault(key, deque())
++            if len(hits) >= self.limit:
++                return max(1, math.ceil(hits[0] + self.window - now))
++            hits.append(now)
++            return 0
++
++    def reset(self):
++        with self._lock:
++            self._hits.clear()
++
++    def _purge(self, now):
++        cutoff = now - self.window
++        for key in list(self._hits):
++            hits = self._hits[key]
++            while hits and hits[0] <= cutoff:
++                hits.popleft()
++            if not hits:
++                del self._hits[key]
++
++
++LOGIN_LIMIT = 5
++LOGIN_WINDOW = 60
++login_limiter = SlidingWindowLimiter(LOGIN_LIMIT, LOGIN_WINDOW)

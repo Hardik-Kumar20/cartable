@@ -1,0 +1,2 @@
+58a0f1d 14:31:01 run 5: no cards, checklist only
+5b5d966 14:31:43 login: rate-limit POST /login to 5 attempts per minute per client

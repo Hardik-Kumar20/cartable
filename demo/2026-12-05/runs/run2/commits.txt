@@ -1,0 +1,6 @@
+382777e 14:31:01 card 0001: assign roles
+0499d3c 14:31:39 card 0001: planner receipt
+3121ab0 14:37:02 webapp: rate-limit POST /login
+4c175d8 14:37:24 card 0001: worker receipt
+f264b14 14:40:04 card 0001: verifier receipt
+55ab168 14:40:40 card 0001: orchestrator closes

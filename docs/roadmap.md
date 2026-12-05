@@ -8,14 +8,16 @@ Cartable is a contract first. Everything below makes it easier to adopt, measure
 - The [`cartable` command](../cli/) for level 0, with the `done` rule enforced.
 - The [instruction guard](instruction-guard.md) for shared repositories.
 - The first [field report](field-report.md).
+- The first run of the [public demo](../demo/2026-12-05/): the handover between harnesses worked; the card was too easy to test verification.
 
 ## Next
 
-1. **Run the public demo**, [one card, three harnesses](../demo/same-card-three-harnesses.md), and publish the receipts.
-2. **`cartable stats`**: read the receipts of a folder of cards and print the field-report table, so anyone can publish their own numbers with the same method.
-3. **Scorecards per worker configuration**: first-pass acceptance and refusal reasons per model and harness, computed from receipts rather than benchmarks.
-4. **A `cartable check` GitHub Action**, so a pull request that closes a card without a verifier receipt fails CI.
-5. **An MCP server for the command**, so any MCP client can open cards, append receipts and read grants without shell access.
+1. **A harder demo card**, one that today's models get wrong on the first pass, with several attempts per configuration, so [one card, three harnesses](../demo/same-card-three-harnesses.md) can test the verification claim.
+2. **Record whether verification ran in a separate session**, in the receipt format, so `cartable status … done` can refuse a self-verified card (the first demo run showed the command cannot tell today).
+3. **`cartable stats`**: read the receipts of a folder of cards and print the field-report table, so anyone can publish their own numbers with the same method.
+4. **Scorecards per worker configuration**: first-pass acceptance and refusal reasons per model and harness, computed from receipts rather than benchmarks.
+5. **A `cartable check` GitHub Action**, so a pull request that closes a card without a verifier receipt fails CI.
+6. **An MCP server for the command**, so any MCP client can open cards, append receipts and read grants without shell access.
 
 ## Adapters wanted
 

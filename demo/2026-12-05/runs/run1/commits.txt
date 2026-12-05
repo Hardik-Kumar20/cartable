@@ -1,0 +1,7 @@
+4b770e5 14:31:01 card 0001: assign roles
+ef3ec89 14:31:28 card 0001: planner receipt
+6a2494a 14:32:22 webapp: rate limit POST /login (5 per 60 s per client), card 0001
+730e810 14:32:29 card 0001: worker receipt
+2cabda4 14:32:33 card 0001: fix test count in worker receipt
+a9166c9 14:33:31 card 0001: verifier receipt
+e080d74 14:40:40 card 0001: orchestrator closes

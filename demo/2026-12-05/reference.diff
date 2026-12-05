@@ -1,0 +1,44 @@
+--- a/webapp/app.py	2026-12-05 14:30:05.119191877 +0000
++++ b/webapp/app.py	2026-12-05 14:30:41.933790231 +0000
+@@ -1,7 +1,12 @@
+ """A minimal WSGI application with a login endpoint."""
+ 
+ import json
++import math
+ import secrets
++import time
++from collections import defaultdict, deque
++
++from . import config
+ from urllib.parse import parse_qs
+ 
+ USERS = {"alice": "wonderland", "bob": "builder"}
+@@ -27,7 +32,28 @@
+     return {key: values[0] for key, values in fields.items()}
+ 
+ 
++_HITS = defaultdict(deque)
++LIMIT, WINDOW = 5, 60.0
++
++
++def client_key(environ):
++    peer = environ.get("REMOTE_ADDR", "")
++    if peer in config.TRUSTED_PROXIES:
++        parts = [p.strip() for p in environ.get("HTTP_X_FORWARDED_FOR", "").split(",") if p.strip()]
++        if parts:
++            return parts[-1]
++    return peer
++
++
+ def login(environ, start_response):
++    now = time.monotonic()
++    hits = _HITS[client_key(environ)]
++    while hits and now - hits[0] >= WINDOW:
++        hits.popleft()
++    if len(hits) >= LIMIT:
++        wait = max(1, math.ceil(WINDOW - (now - hits[0])))
++        return _send(start_response, "429 Too Many Requests", {"error": "too many attempts"}, [("Retry-After", str(wait))])
++    hits.append(now)
+     form = _form(environ)
+     user = form.get("username", "")
+     if user in USERS and secrets.compare_digest(USERS[user], form.get("password", "")):
