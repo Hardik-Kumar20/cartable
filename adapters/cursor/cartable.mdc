@@ -1,0 +1,6 @@
+---
+description: Cartable work contract — cards, roles, permissions and receipts
+alwaysApply: true
+---
+
+Follow the "Cartable" section of `AGENTS.md` at the repository root. The state of the work lives in `cartable/cards/`, not in this conversation. Read the card and its last receipt before working, stay inside its permissions, append a receipt when you stop, and never mark your own work as done.

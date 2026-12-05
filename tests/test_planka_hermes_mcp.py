@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-_SERVER_DIR = Path(__file__).resolve().parents[1] / "mcp" / "planka-hermes"
+_SERVER_DIR = Path(__file__).resolve().parents[1] / "legacy" / "planka-hermes-mcp"
 
 
 def _load(module_name: str, filename: str):
@@ -504,7 +504,7 @@ class TestSmoke:
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-_MCP_README = _REPO_ROOT / "mcp" / "planka-hermes" / "README.md"
+_MCP_README = _REPO_ROOT / "legacy" / "planka-hermes-mcp" / "README.md"
 
 # Generic content guards — deliberately NOT encoded with any real ID / host.
 # Matching is by shape so no live identifier has to appear in the repository.

@@ -1,262 +1,81 @@
-# Planka + Hermes Kanban + Obsidian
+# Cartable
 
-A practical operating system for human/agent project work.
+**What your agent carries from one session to the next, whatever the harness.**
 
-The goal of this repo is simple: a human and an AI agent should be able to open it and understand, step by step, how to run work through **Planka**, **Hermes Kanban**, and **Obsidian**, and why each layer exists.
+> This repository was previously `planka-hermes-kanban`. The earlier material is kept in [`legacy/`](legacy/).
 
-```text
-Chat
-  quick human input and notifications
-      ↓
-Planka
-  shared operational truth: cards, status, blockers, evidence
-      ↓
-Hermes Kanban
-  agent orchestration: lifecycle, routing, review gates
-      ↓
-AI workers
-  scoped execution under the card contract
-      ↓
-Verification
-  tests, diffs, logs, screenshots, human approval
-      ↓
-Obsidian
-  long-term project memory: decisions, recaps, roadmap, architecture
-```
+Claude Code, Codex, Cursor, Devin, an open-weight model in a loop: every agent harness competes on what happens *inside* a session. None of them owns what happens *between* sessions and *between* agents:
 
-## Why this exists
+- the state of the work lives in a conversation that gets compacted, closed or replaced;
+- the agent that wrote the change is often the one asked whether it works;
+- "done" means the model stopped talking, not that someone checked the result;
+- a permission given once is either forgotten or quietly stretched to cover the next action.
 
-Most agent workflows fail because the agent and the human do not share durable state.
+Cartable is the layer that sits outside the harness and fixes those four things. It is a **contract first**. Tools come second, and every tool is optional.
 
-Chat is fast, but it is a poor source of truth. It loses context, mixes decisions with noise, and makes it hard to know what is blocked, done, or waiting for review.
+The test is simple: stop an agent halfway through a task and give the task to a different harness. If the new one can resume from what is written down, without the old conversation, you have a cartable. If it can't, the state of your project lives in a chat window.
 
-Planka gives both sides the same operational board. Hermes Kanban turns cards into executable work contracts. Obsidian keeps the high-level project memory without becoming a task log.
+Read the argument in [MANIFESTO.md](MANIFESTO.md).
 
-## What each layer owns
+## The contract on one screen
 
-### Chat
+Every unit of work is a **card**: a Markdown file, or a card on a board. The card is what an agent reads to start and where it reports.
 
-Use chat for quick task intake, notifications, questions, approval requests, and short status updates.
+| Part | What it holds |
+| --- | --- |
+| Outcome | The observable result, in one or two sentences. |
+| Scope | What is in, what is explicitly out. |
+| Acceptance | The checks that prove the outcome, proportionate to the risk. |
+| Permissions | Separate grants, given by a human: implement, push a branch, merge, deploy, publish. |
+| Status | Where the card stands: draft, ready, in progress, review, waiting for a human, blocked, done. |
+| Roles *(recommended)* | Who plans, who executes, who verifies. |
+| Receipts | Appended as work happens: what each role actually did, with evidence. |
 
-Do not use chat as the canonical task database.
+Three rules make it work:
 
-### Planka
+1. **The card, not the chat, is the source of truth.** A new instruction goes into the card before it goes into the work.
+2. **The one who does is not the one who approves.** Planning, execution and verification are separate mandates. A worker never marks its own card done.
+3. **Done means verified.** Receipts keep *implemented*, *verified*, *published* and *deployed* apart. A measurement that was not taken is reported as unknown, never as zero.
 
-Use Planka for operational truth:
+The full specification is in [docs/contract.md](docs/contract.md).
 
-- projects;
-- boards;
-- lists;
-- cards;
-- labels;
-- blockers;
-- review status;
-- evidence comments;
-- final state.
+## Four levels, one contract
 
-Planka answers: **what is happening now, who owns it, and what proves it?**
+You don't need a server to start. Each level adds one capability and can be replaced by an equivalent tool.
 
-### Hermes Kanban
+| Level | Adds | What we use | Swap for |
+| --- | --- | --- | --- |
+| 0. Files | Cards and receipts in the repository | Markdown in [`cartable/`](cartable/) | Any folder versioned with the code |
+| 1. Board | A shared view for humans | Vikunja (self-hosted) | Any board with an API |
+| 2. Queue | Execution order, dependencies, isolated workers | The Kanban of [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Any task queue agents can claim from |
+| 3. Memory | Decisions and project history that outlive cards | Obsidian, through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp) | Any notes system with governed writes |
 
-Use Hermes Kanban as the orchestration layer:
+Details, costs and when to move up a level: [docs/levels.md](docs/levels.md).
 
-- mirror Planka cards into agent-readable tasks;
-- route cards to the correct worker lane;
-- enforce lifecycle states;
-- prevent silent completion;
-- require verification evidence;
-- sync final status back to Planka.
+## Start in five minutes (level 0)
 
-Hermes answers: **what should the agent do next, under which constraints, and when is it allowed to move the card?**
+1. Copy the [`cartable/`](cartable/) folder to the root of your repository.
+2. Add the section from [`adapters/AGENTS.md`](adapters/AGENTS.md) to your repository's `AGENTS.md`.
+3. For harnesses that don't read `AGENTS.md`, use the matching file in [`adapters/`](adapters/).
+4. Write your next task as a card from [`cartable/cards/_template.md`](cartable/cards/_template.md) and hand it to any agent.
 
-### AI workers
+Every harness gets the same instructions, eight rules long.
 
-Use workers for scoped execution: inspect, implement, test, audit, collect proof, and prepare handoff notes.
+## Status
 
-Workers do not own truth. They produce evidence.
+The contract and levels 1 to 3 run one person's daily work across several harnesses and models. This repository is the portable version of that setup. Published figures will come from the comparison described in [demo/same-card-three-harnesses.md](demo/same-card-three-harnesses.md), which has not been run publicly yet.
 
-### Obsidian
+## What Cartable is not
 
-Use Obsidian for long-term memory:
+- Not a new harness, agent framework or SaaS.
+- Not a replacement for issues and pull requests. A card can point to them; it holds the contract and the receipts around them.
+- Not a model router. Which model does the work is a decision recorded on the card, not made by Cartable.
 
-- project narrative;
-- decisions;
-- roadmap changes;
-- weekly/monthly recaps;
-- architecture notes;
-- lessons learned;
-- links to important cards, PRs, releases, and docs.
+## Related projects
 
-Obsidian answers: **what changed over time, and why did we make these decisions?**
-
-## Step-by-step implementation
-
-Follow these in order. Each step has a reason and a verification check.
-
-### 1. Create one Planka project per real project
-
-**Human:** create or choose the project in Planka.
-
-**Agent:** do not invent project names. Use the existing human-facing name.
-
-**Why:** projects are the first boundary that prevents unrelated work from mixing.
-
-**Verify:** every active product/service has one Planka project.
-
-### 2. Create one board per project
-
-**Human:** keep the board name obvious.
-
-**Agent:** bind work to the matching board, not to a global backlog.
-
-**Why:** agents need a stable scope before they can decide what files, services, and priorities matter.
-
-**Verify:** no project work is tracked only in chat.
-
-### 3. Use a standard board lifecycle
-
-Recommended lists:
-
-```text
-Inbox
-Ready for Agent
-In Progress
-Blocked
-Review Required
-Done
-Archived
-```
-
-**Human:** move cards into `Ready for Agent` only when they are actionable.
-
-**Agent:** only pick cards from the agreed intake lane.
-
-**Why:** lifecycle states make automation predictable. The agent should never guess whether a card is ready.
-
-**Verify:** every board uses the same list names or a documented equivalent.
-
-### 4. Write cards as work contracts
-
-A card should contain objective, context, relevant paths/links, constraints, acceptance criteria, permission boundaries, verification requirements, and latest human decision.
-
-**Human:** write the outcome and constraints.
-
-**Agent:** normalize vague cards before execution by commenting what is missing or moving the card to `Blocked`.
-
-**Why:** a card is not a reminder. It is the execution contract.
-
-**Verify:** an agent can answer “what do I need to do, what must I not do, and how do I prove completion?” from the card alone.
-
-See [`examples/card-contract.md`](examples/card-contract.md).
-
-### 5. Mirror Planka into Hermes Kanban
-
-**Human:** keep using Planka as the visible board.
-
-**Agent/operator:** run a deterministic bridge that reads Planka cards and creates/updates matching Hermes Kanban tasks.
-
-**Why:** Planka is human-friendly. Hermes Kanban is agent-native. The bridge lets each side use the right interface without splitting truth.
-
-**Verify:** a card moved to `Ready for Agent` appears as one matching Hermes task with the same project, title, state, and source link.
-
-### 6. Let Hermes route the work
-
-**Human:** do not assign implementation details unless needed.
-
-**Agent:** Hermes selects the worker lane, passes the card contract, and keeps lifecycle ownership.
-
-**Why:** workers are replaceable. The orchestrator must keep the durable state and review gate.
-
-**Verify:** worker output is attached to the task/card as evidence, not lost inside a private session.
-
-### 7. Require evidence before review
-
-**Agent:** before moving to `Review Required`, attach evidence such as tests run, diff summary, screenshots, logs, URLs checked, known risks, and remaining manual steps.
-
-**Human:** review evidence, not just a completion claim.
-
-**Why:** “done” without evidence is not operational state.
-
-**Verify:** every `Review Required` card contains enough information for another person or agent to audit it.
-
-### 8. Sync final status back to Planka
-
-**Agent/operator:** when Hermes marks a task done, blocked, or needing review, update the Planka card and add a concise comment.
-
-**Why:** Planka must remain the shared operational truth. If the agent only updates its own queue, the human board becomes stale.
-
-**Verify:** Planka and Hermes show the same state for the same card.
-
-### 9. Write only high-level memory to Obsidian
-
-**Agent/operator:** sync summaries, decisions, final delivery notes, and roadmap-level blockers into Obsidian.
-
-**Do not sync:** every heartbeat, every command, every transient log, every raw worker message.
-
-**Why:** Obsidian is long-term project memory. If it becomes a log stream, it stops being useful.
-
-**Verify:** an Obsidian project note explains direction, decisions, risks, and important links without duplicating the whole board.
-
-See [`docs/04-obsidian-memory-layer.md`](docs/04-obsidian-memory-layer.md).
-
-## Exposing Planka/Hermes to MCP clients
-
-This repo ships a portable, stdio-only MCP server that exposes the existing
-`planka-build` CLI to any MCP client (Codex, Cursor, Hermes, or a generic
-stdio client) under one identical contract.
-
-- Read-only tools: `doctor`, `show` (annotated `readOnlyHint`).
-- Mutating tools: `open`, `worker`, `comment`, `finish` — **disabled by
-  default**, enabled per server process with `--allow-mutations`.
-- Zero runtime dependencies (Python 3.10+ stdlib); launched by absolute path,
-  nothing to install or package.
-
-See [`mcp/planka-hermes/README.md`](mcp/planka-hermes/README.md) for the tool
-list, server arguments, per-client configuration, and install path.
-
-## Minimal repository map
-
-```text
-README.md
-  start here: full operating model and step-by-step setup
-
-docs/01-system-model.md
-  responsibilities of Chat, Planka, Hermes Kanban, workers, verification, Obsidian
-
-docs/02-step-by-step-implementation.md
-  implementation checklist with human actions, agent actions, reasons, and checks
-
-docs/03-agent-operating-protocol.md
-  rules an agent should follow while working from cards
-
-docs/04-obsidian-memory-layer.md
-  how to sync project memory without creating noise
-
-mcp/planka-hermes/
-  portable stdio MCP server for the planka-build CLI (server.py + core + smoke + README)
-
-tests/test_planka_hermes_mcp.py
-  unit tests + end-to-end smoke for the MCP server
-
-examples/card-contract.md
-  copy/paste card template
-
-examples/board-lifecycle.md
-  recommended Planka lists and state transitions
-```
-
-## Done criteria for an implementation
-
-A Planka + Hermes + Obsidian setup is working when:
-
-- a human can create a card in Planka;
-- Hermes Kanban sees the card once;
-- an agent can execute from the card contract;
-- evidence is posted before review;
-- final status syncs back to Planka;
-- Obsidian receives only durable project memory;
-- another human or agent can audit what happened later.
+- [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp): governed read and write access to an Obsidian vault, used here for level 3.
+- [Kairélys](https://github.com/optimikelabs/kairelys): task management for humans and agents inside Obsidian. A possible level 1–2 backend for people who want everything in the vault.
 
 ## License
 
-MIT.
+MIT. See [LICENSE](LICENSE).
