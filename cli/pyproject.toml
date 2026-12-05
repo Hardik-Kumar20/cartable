@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cartable-cli"
+version = "0.1.0"
+description = "Level-0 command line for Cartable cards, receipts, and permissions."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Supersocks" }]
+dependencies = []
+
+[project.scripts]
+cartable = "cartable_cli.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["cartable_cli*"]
+exclude = ["tests*"]
+
+[tool.setuptools.package-data]
+cartable_cli = ["templates/_template.md"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
