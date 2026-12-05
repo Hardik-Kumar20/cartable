@@ -70,6 +70,8 @@ Two more pieces apply at every level:
 
 Every harness gets the same instructions, eight rules long.
 
+Optional: the [`cartable` command](cli/) (`pip install ./cli`, Python 3.10+, no dependencies) creates cards, appends receipts and grants, and refuses `done` without a verifier receipt after the last worker receipt. `cartable check` lints the cards in CI.
+
 ## Status
 
 The contract and levels 1 to 3 run one person's daily work across several harnesses and models. This repository is the portable version of that setup. Published figures will come from the comparison described in [demo/same-card-three-harnesses.md](demo/same-card-three-harnesses.md), which has not been run publicly yet.
