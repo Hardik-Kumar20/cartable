@@ -1,0 +1,40 @@
+# Illustrative worker configuration for a level-2 queue.
+# This shows the kind of settings to keep under version control. It is not the
+# file format of any particular queue. Names and models are placeholders.
+
+board: agents
+
+planner:
+  profile: planner-readonly
+  model: <strong model>
+  reasoning_effort: medium
+  tools: [read_file, search_files]   # no shell, no writes
+  mode: plan
+
+workers:
+  default:
+    profile: worker-default
+    model: <fast coding model>
+    default: true
+    requires_reason: false
+    branch_suffix: worker
+
+  careful:
+    profile: worker-careful
+    model: <slower, stronger model>
+    default: false
+    requires_reason: true            # e.g. architecture, ambiguous scope, failed retry
+    branch_suffix: careful
+
+  experimental:
+    profile: worker-trial
+    model: <model under evaluation>
+    default: false
+    requires_reason: true
+    never_automatic: true            # never picked by default routing; the planner, the orchestrator or a human may name it, with a reason
+    branch_suffix: trial
+
+policy:
+  silent_fallback: false             # a failed provider fails the task, with evidence
+  max_retries: 2                     # default when the card sets no budget
+  report_observed_model: true        # receipts carry the model seen in the run, not this file's value

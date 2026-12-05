@@ -27,13 +27,15 @@ cartable/
 
 **Adds:** one shared view for humans: what is in progress, what is blocked, what waits for a decision, what was proved.
 
-**What we use:** [Vikunja](https://vikunja.io), self-hosted. The card description holds the contract; comments hold the receipts; labels or buckets hold the state. We used Planka before; the contract did not change when the board did.
+**What we use:** [Vikunja](https://vikunja.io), self-hosted. The card description holds the contract; comments hold the receipts; columns hold the state. We used Planka before; the contract did not change when the board did.
 
 **Rules:**
 
 - The board is where humans look. Agents write receipts there as comments; they don't use it as their work queue.
 - A permission is granted by a human on the board, in a form an agent can match exactly. Our convention is a fixed comment marker naming the grant and the commit it covers; Vikunja has no built-in notion of it.
 - Agents access the board through a single bounded command or MCP server, never with raw credentials in the prompt.
+
+In practice: [docs/vikunja.md](vikunja.md).
 
 **Move up when:** you want several agents working in parallel with dependencies between them (plan before work, work before verification), without driving each one by hand.
 
@@ -49,6 +51,8 @@ cartable/
 - The planner's verdict decides which worker gets the task. An automatic suggestion may come first; it never counts as a verdict.
 - Watching progress should not cost model calls. A plain script watches the queue and wakes the orchestrator only when something needs it: a blocked task, a finished worker, a final verdict.
 
+In practice: [docs/hermes.md](hermes.md).
+
 **Move up when:** decisions and lessons start getting lost between cards, or a new agent keeps asking questions that were already settled months ago.
 
 ## Level 3 — Memory
@@ -60,8 +64,10 @@ cartable/
 **Rules:**
 
 - Memory receives decisions and recaps, with a link to the card. It is not a task log.
-- Writing to memory is a permission like any other. An agent proposes; a human grants it.
-- When a card closes, either write to memory or record `memory: not needed` with a reason (see the [contract](contract.md#6-long-term-memory)).
+- Whether agents may write to memory is a project rule. Many projects keep it for humans: the agent proposes the entry, a human adds it.
+- When a card closes, either write to memory or record `memory: "not needed: <reason>"` (see the [contract](contract.md#6-long-term-memory)).
+
+In practice: [docs/obsidian.md](obsidian.md).
 
 ## Choosing
 

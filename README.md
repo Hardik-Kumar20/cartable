@@ -50,7 +50,16 @@ You don't need a server to start. Each level adds one capability and can be repl
 | 2. Queue | Execution order, dependencies, isolated workers | The Kanban of [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Any task queue agents can claim from |
 | 3. Memory | Decisions and project history that outlive cards | Obsidian, through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp) | Any notes system with governed writes |
 
-Details, costs and when to move up a level: [docs/levels.md](docs/levels.md).
+Details, costs and when to move up a level: [docs/levels.md](docs/levels.md). How we run each level in practice:
+
+- [Vikunja board](docs/vikunja.md): layout, agent account, grants an agent can match.
+- [Queue with planner and isolated workers](docs/hermes.md), with an [example worker configuration](examples/workers.example.yaml).
+- [Obsidian memory](docs/obsidian.md): bridging repositories to project notes, closing the loop when a card closes, governed agent access.
+
+Two more pieces apply at every level:
+
+- [Agent Skill](skill/cartable/SKILL.md): the procedure as a portable skill, for harnesses that load skills.
+- [Instruction guard](docs/instruction-guard.md): in a shared repository, check who changed `AGENTS.md`, `CLAUDE.md` and similar files before your agents obey them.
 
 ## Start in five minutes (level 0)
 
