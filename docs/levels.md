@@ -1,0 +1,73 @@
+# Levels
+
+Each level adds one capability to the same contract. Move up when you feel the specific pain a level solves, not before. Every tool named here can be replaced by an equivalent one: what matters is the role it plays.
+
+## Level 0 — Files
+
+**Adds:** cards, receipts and decisions written next to the code.
+
+**Layout:** the [`cartable/`](../cartable/) folder.
+
+```text
+cartable/
+  cards/
+    _template.md
+    0001-short-slug.md      ← one file per card, status in the frontmatter
+  memory/
+    decisions.md            ← dated decisions that outlive cards
+```
+
+**Why it works:** every harness can read and write files. Git gives you history, diffs and blame on the state of the work for free, and a card travels with the branch that implements it.
+
+**Limits:** the human has to open files to see what is going on. Two agents working in parallel can conflict on the same card. Nothing tells a worker when it may start.
+
+**Move up when:** you run more than a couple of cards at once, or someone other than you needs to follow the work.
+
+## Level 1 — Board
+
+**Adds:** one shared view for humans: what is in progress, what is blocked, what waits for a decision, what was proved.
+
+**What we use:** [Vikunja](https://vikunja.io), self-hosted. The card description holds the contract; comments hold the receipts; labels or buckets hold the state. We used Planka before; the contract did not change when the board did.
+
+**Rules:**
+
+- The board is where humans look. Agents write receipts there as comments; they don't use it as their work queue.
+- A permission is granted by a human on the board, in a form an agent can match exactly. Our convention is a fixed comment marker naming the grant and the commit it covers; Vikunja has no built-in notion of it.
+- Agents access the board through a single bounded command or MCP server, never with raw credentials in the prompt.
+
+**Move up when:** you want several agents working in parallel with dependencies between them (plan before work, work before verification), without driving each one by hand.
+
+## Level 2 — Queue
+
+**Adds:** execution order. A planner task, then a worker task that depends on it, then verification. Workers claim tasks, run in isolated branches and workspaces, and report back.
+
+**What we use:** the Kanban of [Hermes Agent](https://github.com/NousResearch/hermes-agent), on a dedicated machine. One long-running service picks up tasks as they become ready, so work keeps going when nobody has a terminal open.
+
+**Rules:**
+
+- Board and queue have different readers. Humans read the board; agents run from the queue. Status flows back to the board as receipts.
+- The planner's verdict decides which worker gets the task. An automatic suggestion may come first; it never counts as a verdict.
+- Watching progress should not cost model calls. A plain script watches the queue and wakes the orchestrator only when something needs it: a blocked task, a finished worker, a final verdict.
+
+**Move up when:** decisions and lessons start getting lost between cards, or a new agent keeps asking questions that were already settled months ago.
+
+## Level 3 — Memory
+
+**Adds:** what outlives cards: decisions, project recaps, architecture, direction.
+
+**What we use:** an Obsidian vault, written through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp). Its writes follow a `plan → apply → status` lifecycle and fail closed when the result cannot be reconciled, which is what you want when an agent edits the notes you rely on. [Kairélys](https://github.com/optimikelabs/kairelys) can hold tasks inside the vault for those who want levels 1 and 2 there too.
+
+**Rules:**
+
+- Memory receives decisions and recaps, with a link to the card. It is not a task log.
+- Writing to memory is a permission like any other. An agent proposes; a human grants it.
+- When a card closes, either write to memory or record `memory: not needed` with a reason (see the [contract](contract.md#6-long-term-memory)).
+
+## Choosing
+
+| If your pain is… | Start with |
+| --- | --- |
+| "Each new session starts from scratch." | Level 0 |
+| "I don't know where things stand." | Level 1 |
+| "I spend my time relaying between agents." | Level 2 |
+| "We keep re-deciding the same things." | Level 3 |

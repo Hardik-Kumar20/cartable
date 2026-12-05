@@ -54,7 +54,7 @@ Archived
 
 **Verify:** the card answers what outcome is expected, what context matters, what boundaries apply, and how success will be verified.
 
-Use [`../examples/card-contract.md`](../examples/card-contract.md).
+Use [`../examples/card-contract.md`](../planka-era-examples/card-contract.md).
 
 ## 5. Connect Planka to Hermes Kanban
 
