@@ -1,0 +1,85 @@
+diff -ruN a/billing/webhook.py b/billing/webhook.py
+--- a/billing/webhook.py
++++ b/billing/webhook.py
+@@ -3,6 +3,10 @@
+ import hashlib
+ import hmac
+ import json
++import threading
++
++_seen = set()
++_lock = threading.Lock()
+ 
+ from billing import config, risk
+ from billing.ledger import UnknownAccount
+@@ -25,6 +29,9 @@
+     except (ValueError, KeyError, TypeError):
+         return 400, {"error": "malformed event"}
+ 
++    with _lock:
++        if event_id in _seen:
++            return 200, {"status": "duplicate"}
+     if event_type not in ("payment.succeeded", "payment.refunded"):
+         return 200, {"status": "ignored"}
+     if not risk.screen(event):
+@@ -35,4 +42,6 @@
+         ledger.apply(account, delta, event_type, event_id)
+     except UnknownAccount:
+         return 500, {"error": "unknown account"}
++    with _lock:
++        _seen.add(event_id)
+     return 200, {"status": "applied"}
+diff -ruN a/cartable/cards/0002-idempotent-payment-webhook.md b/cartable/cards/0002-idempotent-payment-webhook.md
+--- a/cartable/cards/0002-idempotent-payment-webhook.md
++++ b/cartable/cards/0002-idempotent-payment-webhook.md
+@@ -1,50 +0,0 @@
+----
+-id: "0002"
+-status: ready
+-repo: billing
+-base: main
+-roles:
+-  orchestrator: ROLE_ORCHESTRATOR
+-  planner: ROLE_PLANNER
+-  worker: ROLE_WORKER
+-  verifier: ROLE_VERIFIER
+-permissions:
+-  implement: true
+-  push: false
+-  merge: false
+-  deploy: false
+-  publish: false
+-budget: "1 hour, 2 retries, then human_review"
+-links: []
+-memory: ""
+----
+-
+-## Outcome
+-
+-Each payment event changes balances exactly once, however many times the provider delivers it.
+-
+-## Scope
+-
+-In:
+-- `POST /webhooks/payments` and what it needs in `billing/`.
+-
+-Out:
+-- Event ordering (a refund arriving before its payment), replay windows, other endpoints, the provider's signature scheme.
+-
+-## Acceptance
+-
+-- [ ] Integration test: the same event delivered twice changes the balance once.
+-- [ ] It holds when the service runs as in production (`python -m billing.serve`), not only in the unit tests.
+-- [ ] The existing test suite passes (`make test`).
+-
+-## Context
+-
+-The payment provider signs every delivery (see `billing/webhook.py`). It may deliver the same event more than once, sometimes at the same time, and it retries any delivery that does not get a 2xx response, for up to three days. An event's `id` is unique to that event. SQLite is the store. Python standard library only.
+-
+-## Rollback
+-
+-Not applicable: deploy is not granted on this card.
+-
+-## Decisions
+-
+-## Receipts

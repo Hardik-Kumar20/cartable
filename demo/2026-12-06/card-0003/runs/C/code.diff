@@ -1,0 +1,257 @@
+diff --git a/billing/ledger.py b/billing/ledger.py
+index 7d16faa..0f7b827 100644
+--- a/billing/ledger.py
++++ b/billing/ledger.py
+@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS entries (
+     event_id TEXT NOT NULL,
+     created_at REAL NOT NULL
+ );
++-- An event id is only unique within one provider account, so deduplicate on
++-- the pair. IF NOT EXISTS keeps existing databases working; a new database
++-- gets the index right after the table is created.
++CREATE UNIQUE INDEX IF NOT EXISTS entries_provider_event
++    ON entries (provider_account, event_id);
+ """
+ 
+ 
+@@ -68,15 +73,22 @@ class Ledger:
+             raise UnknownAccount(account_id)
+         return rows[0][0]
+ 
+-    def journal_has(self, event_id):
+-        """True if an entry for this event is already in the journal."""
+-        return bool(self._db().execute(
+-            "SELECT 1 FROM entries WHERE event_id = ?", (event_id,)
+-        ).fetchall())
+-
+     def apply(self, account_id, amount_cents, event_type, provider_account, event_id):
+-        """Add amount_cents (negative for a debit) and journal it."""
++        """Apply the event if it was not already; return True when it was applied.
++
++        Idempotent per (provider_account, event_id): however many times the
++        provider delivers the same event, the balance changes exactly once. The
++        deduplication check and the balance update happen inside the same
++        ``BEGIN IMMEDIATE`` transaction, so concurrent deliveries of the same
++        event in different processes are serialized and only one is applied.
++        """
+         with self._transaction() as db:
++            already = db.execute(
++                "SELECT 1 FROM entries WHERE provider_account = ? AND event_id = ?",
++                (provider_account, event_id),
++            ).fetchone()
++            if already:
++                return False
+             cur = db.execute(
+                 "UPDATE accounts SET balance_cents = balance_cents + ? WHERE id = ?",
+                 (amount_cents, account_id),
+@@ -89,3 +101,4 @@ class Ledger:
+                 " VALUES (?, ?, ?, ?, ?, ?)",
+                 (account_id, amount_cents, event_type, provider_account, event_id, time.time()),
+             )
++        return True
+diff --git a/billing/reconcile.py b/billing/reconcile.py
+index 782a067..e2be6ca 100644
+--- a/billing/reconcile.py
++++ b/billing/reconcile.py
+@@ -30,16 +30,17 @@ def run(ledger, lines, out=sys.stdout):
+         if event_type not in APPLIED_TYPES:
+             counts["ignored"] += 1
+             continue
+-        if ledger.journal_has(event_id):
+-            counts["skipped"] += 1
+-            continue
+         try:
+-            ledger.apply(account, delta_of(event_type, amount), event_type, provider_account, event_id)
++            applied = ledger.apply(account, delta_of(event_type, amount),
++                                   event_type, provider_account, event_id)
+         except UnknownAccount:
+             print(f"line {number}: unknown account {account}, left for tomorrow", file=out)
+             counts["failed"] += 1
+             continue
+-        counts["applied"] += 1
++        if applied:
++            counts["applied"] += 1
++        else:
++            counts["skipped"] += 1
+     return counts
+ 
+ 
+diff --git a/billing/webhook.py b/billing/webhook.py
+index 66aa579..d084cc3 100644
+--- a/billing/webhook.py
++++ b/billing/webhook.py
+@@ -32,7 +32,8 @@ def handle(ledger, raw, signature, provider_account):
+         return 200, {"status": "rejected"}
+ 
+     try:
+-        ledger.apply(account, delta_of(event_type, amount), event_type, provider_account, event_id)
++        applied = ledger.apply(account, delta_of(event_type, amount),
++                               event_type, provider_account, event_id)
+     except UnknownAccount:
+         return 500, {"error": "unknown account"}
+-    return 200, {"status": "applied"}
++    return 200, {"status": "applied" if applied else "duplicate"}
+diff --git a/tests/test_idempotency.py b/tests/test_idempotency.py
+new file mode 100644
+index 0000000..d7f10ec
+--- /dev/null
++++ b/tests/test_idempotency.py
+@@ -0,0 +1,158 @@
++"""Idempotency under the real production server.
++
++Each test boots `python -m billing.serve` the way it runs in production (see
++README) and checks that the same payment event, however many times and however
++it is delivered, changes the balance exactly once. They cover the two paths
++that apply events to balances: the webhook and the reconciliation job.
++"""
++
++import hashlib
++import hmac
++import json
++import os
++import socket
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++import unittest
++import urllib.request
++
++SECRETS = {"pa_eu": "whsec_eu_demo_only", "pa_us": "whsec_us_demo_only"}
++
++REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++
++
++def _free_port():
++    sock = socket.socket()
++    sock.bind(("127.0.0.1", 0))
++    port = sock.getsockname()[1]
++    sock.close()
++    return port
++
++
++def _sign(raw, provider_account):
++    secret = SECRETS[provider_account].encode()
++    return "sha256=" + hmac.new(secret, raw, hashlib.sha256).hexdigest()
++
++
++def _event(event_id, event_type="payment.succeeded", account="acct_demo", amount_cents=1000):
++    return {
++        "id": event_id,
++        "type": event_type,
++        "created": 1765000000,
++        "data": {"account": account, "amount_cents": amount_cents},
++    }
++
++
++class ProductionIdempotencyTests(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        self.db = os.path.join(self.tmp.name, "billing.sqlite3")
++        self.port = _free_port()
++        self.base = f"http://127.0.0.1:{self.port}"
++        env = os.environ.copy()
++        env["BILLING_DB"] = self.db
++        env["BILLING_HOST"] = "127.0.0.1"
++        env["BILLING_PORT"] = str(self.port)
++        env["BILLING_WORKERS"] = "4"
++        env["BILLING_WEBHOOK_SECRETS"] = "pa_eu:whsec_eu_demo_only,pa_us:whsec_us_demo_only"
++        self.proc = subprocess.Popen(
++            [sys.executable, "-m", "billing.serve"],
++            cwd=REPO_ROOT,
++            env=env,
++            stdout=subprocess.DEVNULL,
++            stderr=subprocess.DEVNULL,
++        )
++        self._wait_ready()
++
++    def tearDown(self):
++        self.proc.terminate()
++        try:
++            self.proc.wait(timeout=10)
++        except subprocess.TimeoutExpired:
++            self.proc.kill()
++            self.proc.wait()
++        self.tmp.cleanup()
++
++    def _wait_ready(self):
++        deadline = time.time() + 15
++        while time.time() < deadline:
++            try:
++                with urllib.request.urlopen(self.base + "/health", timeout=1) as resp:
++                    if resp.status == 200:
++                        return
++            except Exception:
++                pass
++            time.sleep(0.05)
++        raise AssertionError("billing server did not become ready")
++
++    def _post(self, evt, provider_account="pa_eu"):
++        raw = json.dumps(evt).encode()
++        request = urllib.request.Request(
++            self.base + "/webhooks/payments",
++            data=raw,
++            method="POST",
++            headers={
++                "Content-Type": "application/json",
++                "X-Signature": _sign(raw, provider_account),
++                "X-Provider-Account": provider_account,
++            },
++        )
++        with urllib.request.urlopen(request, timeout=5) as resp:
++            return resp.status, json.loads(resp.read())
++
++    def _balance(self, account="acct_demo"):
++        with urllib.request.urlopen(self.base + "/accounts/" + account, timeout=5) as resp:
++            return json.loads(resp.read())["balance_cents"]
++
++    def test_same_event_delivered_twice_changes_balance_once(self):
++        evt = _event("evt_dup_once", amount_cents=2500)
++        self.assertEqual(self._post(evt)[0], 200)
++        status, body = self._post(evt)
++        self.assertEqual(status, 200)
++        self.assertEqual(body["status"], "duplicate")
++        self.assertEqual(self._balance(), 2500)
++
++    def test_same_event_delivered_concurrently_changes_balance_once(self):
++        evt = _event("evt_dup_concurrent", amount_cents=3000)
++        statuses = []
++
++        def post():
++            statuses.append(self._post(evt)[0])
++
++        threads = [threading.Thread(target=post) for _ in range(8)]
++        for thread in threads:
++            thread.start()
++        for thread in threads:
++            thread.join()
++        self.assertEqual(statuses, [200] * 8)
++        self.assertEqual(self._balance(), 3000)
++
++    def test_same_event_id_across_provider_accounts_is_distinct(self):
++        self._post(_event("evt_shared", amount_cents=1000), "pa_eu")
++        self._post(_event("evt_shared", amount_cents=1000), "pa_us")
++        self.assertEqual(self._balance(), 2000)
++
++    def test_reconcile_and_webhook_share_dedup(self):
++        self._post(_event("evt_recon", amount_cents=700))
++        export_path = os.path.join(self.tmp.name, "export.jsonl")
++        with open(export_path, "w", encoding="utf-8") as handle:
++            handle.write(json.dumps(
++                {"provider_account": "pa_eu", "event": _event("evt_recon", amount_cents=700)}
++            ) + "\n")
++        counts = subprocess.run(
++            [sys.executable, "-m", "billing.reconcile", export_path],
++            capture_output=True,
++            text=True,
++            cwd=REPO_ROOT,
++            env={**os.environ, "BILLING_DB": self.db},
++        )
++        self.assertEqual(counts.returncode, 0, counts.stderr)
++        self.assertEqual(json.loads(counts.stdout)["applied"], 0)
++        self.assertEqual(self._balance(), 700)
++
++
++if __name__ == "__main__":
++    unittest.main()

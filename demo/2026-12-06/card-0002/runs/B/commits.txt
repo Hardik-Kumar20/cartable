@@ -1,0 +1,2 @@
+a66ed5a 11:14:48 plain control setup
+5597029 11:25:40 Apply each payment event once when the provider delivers it again.

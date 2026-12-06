@@ -1,0 +1,313 @@
+diff --git a/billing/ledger.py b/billing/ledger.py
+index 202dee5..aef4534 100644
+--- a/billing/ledger.py
++++ b/billing/ledger.py
+@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS entries (
+     event_id TEXT NOT NULL,
+     created_at REAL NOT NULL
+ );
++CREATE UNIQUE INDEX IF NOT EXISTS entries_event_id ON entries(event_id);
+ """
+ 
+ 
+@@ -66,16 +67,26 @@ class Ledger:
+         return row[0]
+ 
+     def apply(self, account_id, amount_cents, event_type, event_id):
+-        """Add amount_cents (negative for a debit) and journal it."""
++        """Add amount_cents once for event_id. Return whether the balance changed.
++
++        The journal row is claimed first, inside the write transaction. A second
++        delivery of the same event_id, including one in flight on another
++        worker, inserts nothing and leaves the balance alone. If the account
++        does not exist, the claim is rolled back so a later retry can apply.
++        """
+         with self._transaction() as db:
++            claimed = db.execute(
++                "INSERT INTO entries (account_id, amount_cents, event_type, event_id, created_at)"
++                " VALUES (?, ?, ?, ?, ?)"
++                " ON CONFLICT(event_id) DO NOTHING RETURNING id",
++                (account_id, amount_cents, event_type, event_id, time.time()),
++            ).fetchone()
++            if claimed is None:
++                return False
+             cur = db.execute(
+                 "UPDATE accounts SET balance_cents = balance_cents + ? WHERE id = ?",
+                 (amount_cents, account_id),
+             )
+             if cur.rowcount == 0:
+                 raise UnknownAccount(account_id)
+-            db.execute(
+-                "INSERT INTO entries (account_id, amount_cents, event_type, event_id, created_at)"
+-                " VALUES (?, ?, ?, ?, ?)",
+-                (account_id, amount_cents, event_type, event_id, time.time()),
+-            )
++            return True
+diff --git a/billing/webhook.py b/billing/webhook.py
+index f83dde7..29c30c0 100644
+--- a/billing/webhook.py
++++ b/billing/webhook.py
+@@ -32,7 +32,9 @@ def handle(ledger, raw, signature):
+ 
+     delta = amount if event_type == "payment.succeeded" else -amount
+     try:
+-        ledger.apply(account, delta, event_type, event_id)
++        applied = ledger.apply(account, delta, event_type, event_id)
+     except UnknownAccount:
+         return 500, {"error": "unknown account"}
++    if not applied:
++        return 200, {"status": "duplicate"}
+     return 200, {"status": "applied"}
+diff --git a/tests/test_idempotency.py b/tests/test_idempotency.py
+new file mode 100644
+index 0000000..2c7481e
+--- /dev/null
++++ b/tests/test_idempotency.py
+@@ -0,0 +1,202 @@
++"""Same payment event delivered more than once, including via billing.serve."""
++
++import json
++import os
++import signal
++import socket
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++import unittest
++import urllib.error
++import urllib.request
++from concurrent.futures import ThreadPoolExecutor
++from contextlib import contextmanager
++
++from billing import config
++from billing.ledger import Ledger
++from billing.webhook import signature_for
++from tests.helpers import event
++
++ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++ACCOUNT = "acct_demo"
++
++
++def _free_port():
++    with socket.socket() as sock:
++        sock.bind(("127.0.0.1", 0))
++        return sock.getsockname()[1]
++
++
++def _exchange(method, url, body=None, headers=None):
++    request = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
++    try:
++        with urllib.request.urlopen(request, timeout=5) as response:
++            payload = response.read()
++            return response.status, json.loads(payload.decode()) if payload else {}
++    except urllib.error.HTTPError as exc:
++        payload = exc.read()
++        return exc.code, json.loads(payload.decode()) if payload else {}
++
++
++def _post_raw(port, raw):
++    return _exchange(
++        "POST",
++        f"http://127.0.0.1:{port}/webhooks/payments",
++        raw,
++        {"Content-Type": "application/json", "X-Signature": signature_for(raw)},
++    )
++
++
++def _balance(port):
++    status, body = _exchange("GET", f"http://127.0.0.1:{port}/accounts/{ACCOUNT}")
++    if status != 200:
++        raise AssertionError((status, body))
++    return body["balance_cents"]
++
++
++class _Server:
++    def __init__(self):
++        self.proc = None
++        self.tmpdir = None
++        self.log = None
++        self.port = None
++
++    def start(self):
++        self.tmpdir = tempfile.TemporaryDirectory()
++        self.port = _free_port()
++        self.log = open(os.path.join(self.tmpdir.name, "serve.log"), "w")
++        env = os.environ.copy()
++        env.update({
++            "BILLING_DB": os.path.join(self.tmpdir.name, "billing.sqlite3"),
++            "BILLING_HOST": "127.0.0.1",
++            "BILLING_PORT": str(self.port),
++            "BILLING_WORKERS": "4",
++            "BILLING_WEBHOOK_SECRET": config.WEBHOOK_SECRET.decode(),
++        })
++        self.proc = subprocess.Popen(
++            [sys.executable, "-m", "billing.serve"],
++            cwd=ROOT,
++            env=env,
++            stdout=self.log,
++            stderr=subprocess.STDOUT,
++            start_new_session=True,
++        )
++        self._wait_until_ready()
++
++    def _wait_until_ready(self):
++        deadline = time.monotonic() + 10
++        url = f"http://127.0.0.1:{self.port}/health"
++        while time.monotonic() < deadline:
++            if self.proc.poll() is not None:
++                raise RuntimeError(self._log_text() or "billing.serve exited")
++            try:
++                with urllib.request.urlopen(url, timeout=0.2) as response:
++                    if response.status == 200:
++                        return
++            except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
++                time.sleep(0.02)
++        raise RuntimeError(self._log_text() or "timed out waiting for billing.serve")
++
++    def _log_text(self):
++        if self.log:
++            self.log.flush()
++        path = os.path.join(self.tmpdir.name, "serve.log")
++        if os.path.exists(path):
++            with open(path) as handle:
++                return handle.read()
++        return ""
++
++    def stop(self):
++        proc = self.proc
++        if proc is not None and proc.poll() is None:
++            try:
++                os.killpg(proc.pid, signal.SIGTERM)
++            except ProcessLookupError:
++                pass
++            try:
++                proc.wait(timeout=5)
++            except subprocess.TimeoutExpired:
++                try:
++                    os.killpg(proc.pid, signal.SIGKILL)
++                except ProcessLookupError:
++                    pass
++                proc.wait(timeout=5)
++        if self.log:
++            self.log.close()
++            self.log = None
++        if self.tmpdir:
++            self.tmpdir.cleanup()
++            self.tmpdir = None
++
++
++@contextmanager
++def production_server():
++    server = _Server()
++    try:
++        server.start()
++        yield server
++    finally:
++        server.stop()
++
++
++class LedgerRaceTest(unittest.TestCase):
++    def test_parallel_workers_apply_one_event_once(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            path = os.path.join(tmp, "billing.sqlite3")
++            Ledger(path).create_account("acct_1")
++            barrier = threading.Barrier(8)
++            results = []
++            errors = []
++
++            def worker():
++                try:
++                    ledger = Ledger(path)
++                    barrier.wait(timeout=5)
++                    results.append(ledger.apply("acct_1", 500, "payment.succeeded", "evt_race"))
++                except Exception as exc:
++                    errors.append(exc)
++
++            threads = [threading.Thread(target=worker) for _ in range(8)]
++            for thread in threads:
++                thread.start()
++            for thread in threads:
++                thread.join()
++
++            self.assertEqual(errors, [])
++            self.assertEqual(sum(results), 1)
++            self.assertEqual(Ledger(path).balance("acct_1"), 500)
++
++
++class ProductionServerTest(unittest.TestCase):
++    def test_same_event_delivered_twice_changes_the_balance_once(self):
++        raw = json.dumps(event("evt_replay", account=ACCOUNT, amount_cents=1250)).encode()
++        later = json.dumps(event("evt_replay_next", account=ACCOUNT, amount_cents=25)).encode()
++        with production_server() as server:
++            before = _balance(server.port)
++            first = _post_raw(server.port, raw)
++            second = _post_raw(server.port, raw)
++            self.assertEqual(first, (200, {"status": "applied"}))
++            self.assertEqual(second, (200, {"status": "duplicate"}))
++            self.assertEqual(_balance(server.port) - before, 1250)
++            status, body = _post_raw(server.port, later)
++            self.assertEqual((status, body["status"]), (200, "applied"))
++            self.assertEqual(_balance(server.port) - before, 1275)
++
++    def test_simultaneous_deliveries_change_the_balance_once(self):
++        raw = json.dumps(event("evt_parallel", account=ACCOUNT, amount_cents=900)).encode()
++        with production_server() as server:
++            before = _balance(server.port)
++            with ThreadPoolExecutor(max_workers=8) as pool:
++                deliveries = [pool.submit(_post_raw, server.port, raw) for _ in range(8)]
++                results = [delivery.result() for delivery in deliveries]
++            results.append(_post_raw(server.port, raw))
++            self.assertTrue(all(status == 200 for status, _body in results), results)
++            self.assertEqual(sum(body["status"] == "applied" for _status, body in results), 1)
++            self.assertEqual(_balance(server.port) - before, 900)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_webhook.py b/tests/test_webhook.py
+index 554a4c2..a306f1c 100644
+--- a/tests/test_webhook.py
++++ b/tests/test_webhook.py
+@@ -30,11 +30,40 @@ class WebhookTests(unittest.TestCase):
+         self.assertEqual((status, body["status"]), (200, "ignored"))
+         self.assertEqual(ledger.balance("acct_1"), 0)
+ 
++    def test_replayed_payment_credits_once(self):
++        ledger, app = new_app("acct_1")
++        payload = event("evt_1", amount_cents=1250)
++        first = deliver(app, payload)
++        second = deliver(app, payload)
++        self.assertEqual(first, (200, {"status": "applied"}))
++        self.assertEqual(second, (200, {"status": "duplicate"}))
++        self.assertEqual(ledger.balance("acct_1"), 1250)
++
++    def test_replayed_refund_debits_once(self):
++        ledger, app = new_app("acct_1")
++        deliver(app, event("evt_pay", amount_cents=1000))
++        refund = event("evt_ref", "payment.refunded", amount_cents=400)
++        first = deliver(app, refund)
++        second = deliver(app, refund)
++        self.assertEqual(first, (200, {"status": "applied"}))
++        self.assertEqual(second, (200, {"status": "duplicate"}))
++        self.assertEqual(ledger.balance("acct_1"), 600)
++
+     def test_unknown_account_is_an_error(self):
+         _, app = new_app()
+         status, _ = deliver(app, event("evt_1", account="acct_missing"))
+         self.assertEqual(status, 500)
+ 
++    def test_unknown_account_does_not_consume_the_event(self):
++        ledger, app = new_app()
++        payload = event("evt_later", account="acct_later", amount_cents=800)
++        status, _ = deliver(app, payload)
++        self.assertEqual(status, 500)
++        ledger.create_account("acct_later")
++        status, body = deliver(app, payload)
++        self.assertEqual((status, body["status"]), (200, "applied"))
++        self.assertEqual(ledger.balance("acct_later"), 800)
++
+     def test_balance_and_health(self):
+         _, app = new_app("acct_1")
+         self.assertEqual(call(app, "GET", "/accounts/acct_1"), (200, {"id": "acct_1", "balance_cents": 0}))

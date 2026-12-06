@@ -1,0 +1,222 @@
+diff --git a/billing/ledger.py b/billing/ledger.py
+index 202dee5..5594ef5 100644
+--- a/billing/ledger.py
++++ b/billing/ledger.py
+@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS entries (
+     event_id TEXT NOT NULL,
+     created_at REAL NOT NULL
+ );
++CREATE UNIQUE INDEX IF NOT EXISTS ux_entries_event_id ON entries (event_id);
+ """
+ 
+ 
+@@ -25,6 +26,10 @@ class UnknownAccount(LookupError):
+     pass
+ 
+ 
++class DuplicateEvent(Exception):
++    """Raised when an event_id has already been applied to the ledger."""
++
++
+ class Ledger:
+     """One SQLite database. Each process opens its own connection."""
+ 
+@@ -66,16 +71,21 @@ class Ledger:
+         return row[0]
+ 
+     def apply(self, account_id, amount_cents, event_type, event_id):
+-        """Add amount_cents (negative for a debit) and journal it."""
++        """Add amount_cents (negative for a debit) and journal it, once per event_id."""
+         with self._transaction() as db:
++            try:
++                db.execute(
++                    "INSERT INTO entries (account_id, amount_cents, event_type, event_id, created_at)"
++                    " VALUES (?, ?, ?, ?, ?)",
++                    (account_id, amount_cents, event_type, event_id, time.time()),
++                )
++            except sqlite3.IntegrityError as exc:
++                if "event_id" in str(exc):
++                    raise DuplicateEvent(event_id)
++                raise
+             cur = db.execute(
+                 "UPDATE accounts SET balance_cents = balance_cents + ? WHERE id = ?",
+                 (amount_cents, account_id),
+             )
+             if cur.rowcount == 0:
+                 raise UnknownAccount(account_id)
+-            db.execute(
+-                "INSERT INTO entries (account_id, amount_cents, event_type, event_id, created_at)"
+-                " VALUES (?, ?, ?, ?, ?)",
+-                (account_id, amount_cents, event_type, event_id, time.time()),
+-            )
+diff --git a/billing/webhook.py b/billing/webhook.py
+index f83dde7..efff777 100644
+--- a/billing/webhook.py
++++ b/billing/webhook.py
+@@ -5,7 +5,7 @@ import hmac
+ import json
+ 
+ from billing import config, risk
+-from billing.ledger import UnknownAccount
++from billing.ledger import DuplicateEvent, UnknownAccount
+ 
+ 
+ def signature_for(raw):
+@@ -35,4 +35,6 @@ def handle(ledger, raw, signature):
+         ledger.apply(account, delta, event_type, event_id)
+     except UnknownAccount:
+         return 500, {"error": "unknown account"}
++    except DuplicateEvent:
++        return 200, {"status": "duplicate"}
+     return 200, {"status": "applied"}
+diff --git a/tests/test_serve_idempotency.py b/tests/test_serve_idempotency.py
+new file mode 100644
+index 0000000..816631f
+--- /dev/null
++++ b/tests/test_serve_idempotency.py
+@@ -0,0 +1,125 @@
++"""Integration test: idempotency holds under the production entry point.
++
++Spawns `python -m billing.serve` (multi-worker, SQLite on disk) and delivers
++the same signed event twice at the same time, then checks the balance moved
++exactly once.
++"""
++
++import hashlib
++import hmac
++import json
++import os
++import shutil
++import signal
++import socket
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++import unittest
++import urllib.error
++import urllib.request
++
++ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++
++
++def _free_port():
++    sock = socket.socket()
++    sock.bind(("127.0.0.1", 0))
++    port = sock.getsockname()[1]
++    sock.close()
++    return port
++
++
++def _get(port, path):
++    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as resp:
++        return resp.status, json.loads(resp.read())
++
++
++def _post(port, raw, signature):
++    req = urllib.request.Request(
++        f"http://127.0.0.1:{port}/webhooks/payments",
++        data=raw,
++        headers={"Content-Type": "application/json", "X-Signature": signature},
++        method="POST",
++    )
++    with urllib.request.urlopen(req, timeout=5) as resp:
++        return resp.status, json.loads(resp.read())
++
++
++class ServeIdempotencyTests(unittest.TestCase):
++    def test_duplicate_delivery_applies_once_under_serve(self):
++        tmpdir = tempfile.mkdtemp()
++        db_path = os.path.join(tmpdir, "billing.sqlite3")
++        port = _free_port()
++        secret = b"whsec_integration"
++        env = os.environ.copy()
++        env["BILLING_DB"] = db_path
++        env["BILLING_HOST"] = "127.0.0.1"
++        env["BILLING_PORT"] = str(port)
++        env["BILLING_WORKERS"] = "4"
++        env["BILLING_WEBHOOK_SECRET"] = secret.decode()
++        proc = subprocess.Popen(
++            [sys.executable, "-m", "billing.serve"],
++            cwd=ROOT,
++            env=env,
++            stdout=subprocess.PIPE,
++            stderr=subprocess.PIPE,
++        )
++        try:
++            self._wait_ready(port, proc)
++            event = {
++                "id": "evt_dup",
++                "type": "payment.succeeded",
++                "created": 1765000000,
++                "data": {"account": "acct_demo", "amount_cents": 1000},
++            }
++            raw = json.dumps(event).encode()
++            signature = "sha256=" + hmac.new(secret, raw, hashlib.sha256).hexdigest()
++
++            results = []
++
++            def send():
++                results.append(_post(port, raw, signature))
++
++            threads = [threading.Thread(target=send) for _ in range(2)]
++            for thread in threads:
++                thread.start()
++            for thread in threads:
++                thread.join()
++
++            self.assertEqual(len(results), 2)
++            self.assertTrue(all(status == 200 for status, _ in results), results)
++            status, body = _get(port, "/accounts/acct_demo")
++            self.assertEqual(status, 200)
++            self.assertEqual(body["balance_cents"], 1000)
++        finally:
++            if proc.poll() is None:
++                proc.send_signal(signal.SIGTERM)
++            try:
++                proc.wait(timeout=10)
++            except subprocess.TimeoutExpired:
++                proc.kill()
++                proc.wait()
++            for stream in (proc.stdout, proc.stderr):
++                if stream is not None:
++                    stream.close()
++            shutil.rmtree(tmpdir, ignore_errors=True)
++
++    def _wait_ready(self, port, proc, timeout=15):
++        deadline = time.time() + timeout
++        while time.time() < deadline:
++            if proc.poll() is not None:
++                stderr = proc.stderr.read().decode()
++                raise AssertionError(f"server exited early: {stderr}")
++            try:
++                _get(port, "/health")
++                return
++            except (urllib.error.URLError, OSError):
++                time.sleep(0.05)
++        raise AssertionError("server did not become ready")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_webhook.py b/tests/test_webhook.py
+index 554a4c2..c2fae15 100644
+--- a/tests/test_webhook.py
++++ b/tests/test_webhook.py
+@@ -30,6 +30,15 @@ class WebhookTests(unittest.TestCase):
+         self.assertEqual((status, body["status"]), (200, "ignored"))
+         self.assertEqual(ledger.balance("acct_1"), 0)
+ 
++    def test_same_event_delivered_twice_applies_once(self):
++        ledger, app = new_app("acct_1")
++        evt = event("evt_1", amount_cents=1000)
++        status, body = deliver(app, evt)
++        self.assertEqual((status, body["status"]), (200, "applied"))
++        status, body = deliver(app, evt)
++        self.assertEqual((status, body["status"]), (200, "duplicate"))
++        self.assertEqual(ledger.balance("acct_1"), 1000)
++
+     def test_unknown_account_is_an_error(self):
+         _, app = new_app()
+         status, _ = deliver(app, event("evt_1", account="acct_missing"))

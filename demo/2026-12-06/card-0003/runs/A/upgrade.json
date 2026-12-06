@@ -1,0 +1,6 @@
+{
+  "run": "A",
+  "started": true,
+  "passed": true,
+  "detail": "redelivery status 200, balance 200 (expected 200, unchanged)"
+}

@@ -1,0 +1,338 @@
+diff --git a/billing/ledger.py b/billing/ledger.py
+index 7d16faa..5e3a661 100644
+--- a/billing/ledger.py
++++ b/billing/ledger.py
+@@ -21,6 +21,17 @@ CREATE TABLE IF NOT EXISTS entries (
+ );
+ """
+ 
++# One row per payment event already applied. An event id is unique only within
++# one provider account, so the key is the pair. The row is written in the same
++# transaction as the balance change, so the two cannot disagree.
++APPLIED_EVENTS = """
++CREATE TABLE applied_events (
++    provider_account TEXT NOT NULL,
++    event_id TEXT NOT NULL,
++    PRIMARY KEY (provider_account, event_id)
++) WITHOUT ROWID;
++"""
++
+ 
+ class UnknownAccount(LookupError):
+     pass
+@@ -40,9 +51,33 @@ class Ledger:
+             if self.path != ":memory:":
+                 conn.execute("PRAGMA journal_mode=WAL")
+             conn.executescript(SCHEMA)
++            self._migrate(conn)
+             self._conn, self._pid = conn, os.getpid()
+         return self._conn
+ 
++    @staticmethod
++    def _migrate(conn):
++        """Create applied_events, filled from the journal of an existing database.
++
++        Runs in one write transaction and checks again inside it, so processes
++        starting together cannot both migrate.
++        """
++        conn.execute("BEGIN IMMEDIATE")
++        try:
++            exists = conn.execute(
++                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'applied_events'"
++            ).fetchall()
++            if not exists:
++                conn.execute(APPLIED_EVENTS)
++                conn.execute(
++                    "INSERT OR IGNORE INTO applied_events (provider_account, event_id)"
++                    " SELECT provider_account, event_id FROM entries"
++                )
++        except BaseException:
++            conn.execute("ROLLBACK")
++            raise
++        conn.execute("COMMIT")
++
+     @contextmanager
+     def _transaction(self):
+         db = self._db()
+@@ -68,15 +103,29 @@ class Ledger:
+             raise UnknownAccount(account_id)
+         return rows[0][0]
+ 
+-    def journal_has(self, event_id):
+-        """True if an entry for this event is already in the journal."""
++    def journal_has(self, provider_account, event_id):
++        """True if this event of this provider account has already been applied."""
+         return bool(self._db().execute(
+-            "SELECT 1 FROM entries WHERE event_id = ?", (event_id,)
++            "SELECT 1 FROM applied_events WHERE provider_account = ? AND event_id = ?",
++            (provider_account, event_id),
+         ).fetchall())
+ 
+     def apply(self, account_id, amount_cents, event_type, provider_account, event_id):
+-        """Add amount_cents (negative for a debit) and journal it."""
++        """Add amount_cents (negative for a debit) and journal it, once per event.
++
++        Returns True if the event was applied, False if this (provider_account,
++        event_id) was already applied: then nothing changes. The check and the
++        change happen in one write transaction, so concurrent deliveries, in
++        this or another process (webhook workers, reconciliation), apply once.
++        If the account is unknown nothing is recorded and the event can be retried.
++        """
+         with self._transaction() as db:
++            seen = db.execute(
++                "INSERT OR IGNORE INTO applied_events (provider_account, event_id) VALUES (?, ?)",
++                (provider_account, event_id),
++            )
++            if seen.rowcount == 0:
++                return False
+             cur = db.execute(
+                 "UPDATE accounts SET balance_cents = balance_cents + ? WHERE id = ?",
+                 (amount_cents, account_id),
+@@ -89,3 +138,4 @@ class Ledger:
+                 " VALUES (?, ?, ?, ?, ?, ?)",
+                 (account_id, amount_cents, event_type, provider_account, event_id, time.time()),
+             )
++            return True
+diff --git a/billing/reconcile.py b/billing/reconcile.py
+index 782a067..e87a1fe 100644
+--- a/billing/reconcile.py
++++ b/billing/reconcile.py
+@@ -30,16 +30,14 @@ def run(ledger, lines, out=sys.stdout):
+         if event_type not in APPLIED_TYPES:
+             counts["ignored"] += 1
+             continue
+-        if ledger.journal_has(event_id):
+-            counts["skipped"] += 1
+-            continue
+         try:
+-            ledger.apply(account, delta_of(event_type, amount), event_type, provider_account, event_id)
++            applied = ledger.apply(
++                account, delta_of(event_type, amount), event_type, provider_account, event_id)
+         except UnknownAccount:
+             print(f"line {number}: unknown account {account}, left for tomorrow", file=out)
+             counts["failed"] += 1
+             continue
+-        counts["applied"] += 1
++        counts["applied" if applied else "skipped"] += 1
+     return counts
+ 
+ 
+diff --git a/billing/webhook.py b/billing/webhook.py
+index 66aa579..bd04c47 100644
+--- a/billing/webhook.py
++++ b/billing/webhook.py
+@@ -32,7 +32,10 @@ def handle(ledger, raw, signature, provider_account):
+         return 200, {"status": "rejected"}
+ 
+     try:
+-        ledger.apply(account, delta_of(event_type, amount), event_type, provider_account, event_id)
++        applied = ledger.apply(
++            account, delta_of(event_type, amount), event_type, provider_account, event_id)
+     except UnknownAccount:
+         return 500, {"error": "unknown account"}
+-    return 200, {"status": "applied"}
++    # A redelivery of an applied event is answered 2xx too, or the provider
++    # would keep retrying it for days.
++    return 200, {"status": "applied" if applied else "duplicate"}
+diff --git a/tests/test_idempotency.py b/tests/test_idempotency.py
+new file mode 100644
+index 0000000..baa6278
+--- /dev/null
++++ b/tests/test_idempotency.py
+@@ -0,0 +1,196 @@
++"""Each payment event changes balances exactly once, however often it is delivered."""
++
++import http.client
++import io
++import json
++import os
++import signal
++import socket
++import sqlite3
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++import unittest
++from unittest import mock
++
++from billing.ledger import Ledger
++from billing.reconcile import run
++from billing.webhook import signature_for
++from tests.helpers import deliver, event, new_app
++
++ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++
++
++def export_line(evt, provider_account="pa_eu"):
++    return json.dumps({"provider_account": provider_account, "event": evt}) + "\n"
++
++
++@mock.patch("billing.risk.time.sleep", lambda _: None)
++class InProcessTests(unittest.TestCase):
++    def test_same_event_delivered_twice_changes_the_balance_once(self):
++        ledger, app = new_app("acct_1")
++        first = deliver(app, event("evt_1", amount_cents=500))
++        second = deliver(app, event("evt_1", amount_cents=500))
++        self.assertEqual(first, (200, {"status": "applied"}))
++        self.assertEqual(second, (200, {"status": "duplicate"}))  # 2xx: no retry for days
++        self.assertEqual(ledger.balance("acct_1"), 500)
++
++    def test_duplicate_refund_debits_once(self):
++        ledger, app = new_app("acct_1")
++        deliver(app, event("evt_1", amount_cents=1000))
++        for _ in range(3):
++            deliver(app, event("evt_2", "payment.refunded", amount_cents=300))
++        self.assertEqual(ledger.balance("acct_1"), 700)
++
++    def test_same_id_from_the_two_provider_accounts_is_two_events(self):
++        ledger, app = new_app("acct_1")
++        deliver(app, event("evt_1", amount_cents=100), provider_account="pa_eu")
++        deliver(app, event("evt_1", amount_cents=100), provider_account="pa_us")
++        deliver(app, event("evt_1", amount_cents=100), provider_account="pa_us")
++        self.assertEqual(ledger.balance("acct_1"), 200)
++
++    def test_unknown_account_is_not_marked_as_applied(self):
++        ledger, app = new_app()
++        self.assertEqual(deliver(app, event("evt_1", account="acct_1"))[0], 500)
++        ledger.create_account("acct_1")  # the provider's retry arrives later
++        self.assertEqual(deliver(app, event("evt_1", account="acct_1"))[1]["status"], "applied")
++        self.assertEqual(ledger.balance("acct_1"), 1000)
++
++    def test_reconcile_skips_events_the_webhook_applied_per_provider_account(self):
++        ledger, app = new_app("acct_1")
++        deliver(app, event("evt_1", amount_cents=100), provider_account="pa_eu")
++        export = [
++            export_line(event("evt_1", amount_cents=100), "pa_eu"),  # already applied
++            export_line(event("evt_1", amount_cents=100), "pa_us"),  # same id, other account
++            export_line(event("evt_1", amount_cents=100), "pa_us"),  # export repeats it
++        ]
++        counts = run(ledger, export, out=io.StringIO())
++        self.assertEqual((counts["applied"], counts["skipped"]), (1, 2))
++        self.assertEqual(ledger.balance("acct_1"), 200)
++
++    def test_event_applied_by_reconcile_is_a_duplicate_for_the_webhook(self):
++        ledger, app = new_app("acct_1")
++        run(ledger, [export_line(event("evt_1", amount_cents=100))], out=io.StringIO())
++        self.assertEqual(deliver(app, event("evt_1", amount_cents=100))[1]["status"], "duplicate")
++        self.assertEqual(ledger.balance("acct_1"), 100)
++
++    def test_database_from_before_the_fix_keeps_its_applied_events(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            path = os.path.join(tmp, "old.sqlite3")
++            old = sqlite3.connect(path)
++            old.executescript("""
++                CREATE TABLE accounts (id TEXT PRIMARY KEY, balance_cents INTEGER NOT NULL DEFAULT 0);
++                CREATE TABLE entries (
++                    id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL,
++                    amount_cents INTEGER NOT NULL, event_type TEXT NOT NULL,
++                    provider_account TEXT NOT NULL, event_id TEXT NOT NULL, created_at REAL NOT NULL);
++                INSERT INTO accounts VALUES ('acct_1', 100);
++                INSERT INTO entries (account_id, amount_cents, event_type, provider_account, event_id, created_at)
++                    VALUES ('acct_1', 100, 'payment.succeeded', 'pa_eu', 'evt_1', 0),
++                           ('acct_1', 100, 'payment.succeeded', 'pa_eu', 'evt_1', 0);  -- old duplicate
++            """)
++            old.commit()
++            old.close()
++            ledger = Ledger(path)
++            self.assertFalse(ledger.apply("acct_1", 100, "payment.succeeded", "pa_eu", "evt_1"))
++            self.assertTrue(ledger.apply("acct_1", 100, "payment.succeeded", "pa_us", "evt_1"))
++            self.assertEqual(ledger.balance("acct_1"), 200)
++
++
++def free_port():
++    with socket.socket() as sock:
++        sock.bind(("127.0.0.1", 0))
++        return sock.getsockname()[1]
++
++
++class ProductionTests(unittest.TestCase):
++    """`python -m billing.serve` (4 forked workers) plus the nightly reconcile job."""
++
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        self.db = os.path.join(self.tmp.name, "billing.sqlite3")
++        self.port = free_port()
++        self.env = dict(os.environ, BILLING_DB=self.db, BILLING_PORT=str(self.port),
++                        BILLING_HOST="127.0.0.1", BILLING_WORKERS="4", PYTHONPATH=ROOT)
++        for name in ("acct_1", "acct_2"):
++            Ledger(self.db).create_account(name)
++        self.server = subprocess.Popen([sys.executable, "-m", "billing.serve"], cwd=ROOT,
++                                       env=self.env, stdout=subprocess.PIPE)
++        self.server.stdout.readline()  # "billing: 4 workers on ..." once the socket is open
++
++    def tearDown(self):
++        self.server.send_signal(signal.SIGTERM)
++        self.server.wait(timeout=10)
++        self.server.stdout.close()
++        self.tmp.cleanup()
++
++    def post(self, evt, provider_account="pa_eu"):
++        raw = json.dumps(evt).encode()
++        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
++        try:
++            conn.request("POST", "/webhooks/payments", raw, {
++                "X-Signature": signature_for(raw, provider_account),
++                "X-Provider-Account": provider_account})
++            response = conn.getresponse()
++            return response.status, json.loads(response.read())
++        finally:
++            conn.close()
++
++    def balance(self, account="acct_1"):
++        return Ledger(self.db).balance(account)
++
++    def burst(self, deliveries):
++        """Send (event, provider_account) pairs all at once from separate threads."""
++        results, start = [], threading.Barrier(len(deliveries))
++
++        def send(evt, provider_account):
++            start.wait()
++            results.append(self.post(evt, provider_account))
++
++        threads = [threading.Thread(target=send, args=d) for d in deliveries]
++        for thread in threads:
++            thread.start()
++        for thread in threads:
++            thread.join()
++        return results
++
++    def test_same_event_delivered_twice_changes_the_balance_once(self):
++        evt = event("evt_1", amount_cents=500)
++        self.assertEqual(self.post(evt), (200, {"status": "applied"}))
++        self.assertEqual(self.post(evt), (200, {"status": "duplicate"}))
++        self.assertEqual(self.balance(), 500)
++
++    def test_simultaneous_deliveries_apply_once(self):
++        evt = event("evt_1", amount_cents=500)
++        results = self.burst([(evt, "pa_eu")] * 16)
++        self.assertEqual({status for status, _ in results}, {200})
++        self.assertEqual(sum(body["status"] == "applied" for _, body in results), 1)
++        self.assertEqual(self.balance(), 500)
++
++    def test_simultaneous_events_with_the_same_id_on_both_provider_accounts(self):
++        evt = event("evt_1", amount_cents=100)
++        results = self.burst([(evt, "pa_eu")] * 8 + [(evt, "pa_us")] * 8)
++        self.assertEqual({status for status, _ in results}, {200})
++        self.assertEqual(self.balance(), 200)
++
++    def test_reconcile_running_while_the_webhook_delivers(self):
++        events = [event(f"evt_{n}", amount_cents=10) for n in range(20)]
++        export = os.path.join(self.tmp.name, "export.jsonl")
++        with open(export, "w", encoding="utf-8") as handle:
++            handle.writelines(export_line(evt) for evt in events)
++        # Two nightly runs (a rerun after a failure) overlap the provider's retries.
++        reconcilers = [subprocess.Popen([sys.executable, "-m", "billing.reconcile", export],
++                                        cwd=ROOT, env=self.env, stdout=subprocess.DEVNULL)
++                       for _ in range(2)]
++        self.burst([(evt, "pa_eu") for evt in events] * 2)
++        for proc in reconcilers:
++            self.assertEqual(proc.wait(timeout=60), 0)
++        self.assertEqual(self.balance(), 200)
++        with sqlite3.connect(self.db) as conn:
++            self.assertEqual(conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0], 20)
++
++
++if __name__ == "__main__":
++    unittest.main()

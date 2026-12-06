@@ -75,6 +75,6 @@ The counting script is not published: it reads our receipt wording, which is fre
 - Agents wrote most receipts. A receipt can be wrong; the verifier is asked to rerun the checks rather than trust it, which is the point of the contract.
 - At least 97 cards were closed as done without a verifier receipt we could count (1,854 done, 1,757 verified). We did not break them down. The board did not enforce the rule mechanically; the [`cartable` command](../cli/) does.
 - We cannot say how many refused defects would have been caught later, in review or in production.
-- The comparison that controls for the harness, [one card, three harnesses](../demo/same-card-three-harnesses.md), has had one public run, on a card too easy to show a refusal: [results](../demo/2026-12-05/).
+- The comparison that controls for the harness, [one card, three harnesses](../demo/same-card-three-harnesses.md), has had two public runs. Every configuration passed on the [first card](../demo/2026-12-05/), and plain controls met the hidden acceptance on both [harder cards](../demo/2026-12-06/), so none of them could show a refusal. A check written after the second run found a gap the acceptance missed: four of six solutions would not start on a database that already held a duplicate.
 
 The raw counts are in [field-report.json](field-report.json). If you run your own work through Cartable, publish your numbers the same way: counts only, method and limits beside them.

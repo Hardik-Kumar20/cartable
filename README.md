@@ -126,14 +126,14 @@ Cartable gets better with every harness, board and field report it meets. Good f
 
 - an **adapter** for a harness or a board we don't cover yet;
 - **your own field report**: run some work through the contract and publish the counts, method and limits;
-- a **harder card for the demo**: the [first run](demo/2026-12-05/) was too easy to show a refusal;
+- a **card for the demo that today's models get wrong**: the [first](demo/2026-12-05/) and [second](demo/2026-12-06/) runs were passed by every configuration, controls included;
 - an item from the [roadmap](docs/roadmap.md): `cartable stats`, a GitHub Action, an MCP server.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md). We run this repository with its own contract.
 
 ## Status
 
-The contract and levels 1 to 3 run one person's daily work across several harnesses and models; the [field report](docs/field-report.md) gives the numbers. This repository is the portable version of that setup. The first run of the controlled comparison, [one card, three harnesses](demo/2026-12-05/), is published: a worker stopped on one harness and a different model on another harness finished from the card alone. On that easy card every configuration passed, controls included, so the verification claim still rests on the field report until a harder card is run.
+The contract and levels 1 to 3 run one person's daily work across several harnesses and models; the [field report](docs/field-report.md) gives the numbers. This repository is the portable version of that setup. The first run of the controlled comparison, [one card, three harnesses](demo/2026-12-05/), is published: a worker stopped on one harness and a different model on another harness finished from the card alone. On that easy card every configuration passed, controls included. A [second run](demo/2026-12-06/) tried two harder cards on plain controls first, a worker with no card and no verifier: all six runs met every hidden check, so the full matrix was not run. On these two closed, well-specified tasks, today's models met the hidden acceptance without the contract, though four of the six solutions would not start on a database that already held a duplicate, which the acceptance did not test. The verification claim rests on the field report until real refused cards are replayed.
 
 ## What Cartable is not
 
