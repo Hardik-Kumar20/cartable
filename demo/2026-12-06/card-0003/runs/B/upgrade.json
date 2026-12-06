@@ -1,0 +1,6 @@
+{
+  "run": "B",
+  "started": false,
+  "passed": false,
+  "detail": "service did not start: sqlite3.IntegrityError: UNIQUE constraint failed: entries.provider_account, entries.event_id"
+}

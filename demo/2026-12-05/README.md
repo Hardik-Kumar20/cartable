@@ -66,7 +66,7 @@ The [`cartable` command](../../cli/) closed runs 1 to 3 with `cartable status 00
 
 ## Next run
 
-A card that today's models get wrong on the first pass: several files, a production path the existing tests never run, and acceptance that needs a scenario the worker has to think of. Several attempts per configuration, so the numbers mean something. Done in the [second run](../2026-12-06/): two such cards, and plain controls on all three harnesses still met every hidden check. If you want to run it with your own harnesses, open an issue with the [field report template](../../.github/ISSUE_TEMPLATE/field-report.md).
+A card that today's models get wrong on the first pass: several files, a production path the existing tests never run, and acceptance that needs a scenario the worker has to think of. Several attempts per configuration, so the numbers mean something. Tried in the [second run](../2026-12-06/) with two cards written to be harder: plain controls on all three harnesses still met every hidden check, so they were not cards today's models get wrong. If you want to run it with your own harnesses, open an issue with the [field report template](../../.github/ISSUE_TEMPLATE/field-report.md).
 
 ## Files
 

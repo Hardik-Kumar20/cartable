@@ -9,7 +9,7 @@ Cartable is a contract first. Everything below makes it easier to adopt, measure
 - The [instruction guard](instruction-guard.md) for shared repositories.
 - The first [field report](field-report.md).
 - The first run of the [public demo](../demo/2026-12-05/): the handover between harnesses worked; the card was too easy to test verification.
-- A [second run](../demo/2026-12-06/) with two harder cards: plain controls on three harnesses met every hidden check, so a synthetic card is not the way to test verification.
+- A [second run](../demo/2026-12-06/) with two harder cards: plain controls on three harnesses met every hidden check, so these two synthetic cards could not test verification.
 
 ## Next
 
