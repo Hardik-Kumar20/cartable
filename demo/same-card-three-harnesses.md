@@ -2,7 +2,7 @@
 
 **Claim under test:** with a cartable, the work survives a change of harness, and the verification catches what the worker missed, whatever tool each role runs in.
 
-Status: two runs published. [First run](2026-12-05/) (5 December 2026): every configuration passed. [Second run](2026-12-06/) (6 December 2026): two harder cards, checked on plain controls first; all six control runs passed, so the matrix was not run. The verification claim needs real refused cards, replayed: see the [roadmap](../docs/roadmap.md).
+Status: two runs published. [First run](2026-12-05/) (5 December 2026): every configuration passed. [Second run](2026-12-06/) (6 December 2026): two harder cards, checked on plain controls first; all six control runs passed, so the matrix was not run. The verification claim needs real refused cards, replayed: see the [replay protocol](replay-refused-cards.md).
 
 ## Setup
 
