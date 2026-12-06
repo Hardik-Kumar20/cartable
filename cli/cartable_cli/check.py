@@ -148,19 +148,19 @@ def check_text(
             findings.append(Finding(path, line + 1, f"{section.lower()} is empty"))
 
     receipts = iter_receipts(text)
-    allowed = approvers or set()
     for receipt in receipts:
         line = (receipt.state_line if receipt.state_line is not None else receipt.start) + 1
         for error in receipt.state_errors:
             findings.append(Finding(path, line, error))
-        if receipt.role != "human":
+        # Without cartable/approvers.md, Who stays free text, as before.
+        if approvers is None or receipt.role != "human":
             continue
         # Only a Did line counts. Card 0001's historical "- Grants ..." line
         # has no Did, and a grant of `= false` is not an approval.
         if not any(is_positive_grant(did) for did in receipt.dids):
             continue
         who = receipt.who.strip()
-        if who == "human" or who in allowed:
+        if who == "human" or who in approvers:
             continue
         who_line = (receipt.who_line if receipt.who_line is not None else receipt.start) + 1
         if not who:

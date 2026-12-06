@@ -405,8 +405,8 @@ def cmd_release(args: argparse.Namespace) -> None:
 def cmd_check(args: argparse.Namespace) -> int:
     project, cartable = resolve_layout(args.root)
     cards = cartable / "cards"
-    approvers = load_approvers(cartable) or []
-    allowed = set(approvers)
+    approvers = load_approvers(cartable)
+    allowed = set(approvers) if approvers is not None else None
     if not cards.is_dir():
         raise CartableError("no cartable/cards directory; run cartable init")
     scan = iter_card_paths(cards)

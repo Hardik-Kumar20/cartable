@@ -280,6 +280,19 @@ def test_claim_on_blocked_keeps_status(project: Path, monkeypatch):
     assert "claimed by alice" in path.read_text(encoding="utf-8")
 
 
+def test_without_approvers_file_who_is_not_checked(project: Path):
+    path = open_card(project, title="Grant by a person")
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + "\n### Receipt — human — 2026-11-14\n"
+        + "- Who: Jane (lead)\n"
+        + "- Did: Grants `merge` for commit 8c41d07.\n",
+        encoding="utf-8",
+    )
+    code, out, err = invoke(["--root", str(project), "check"])
+    assert code == 0, out + err
+
+
 def test_approvers_gate_grants_and_check(project: Path, monkeypatch):
     monkeypatch.setattr("cartable_cli.cli.today", lambda: "2026-11-14")
     path = open_card(project, title="Grant task")

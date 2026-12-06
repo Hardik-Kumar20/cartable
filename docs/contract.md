@@ -178,6 +178,6 @@ Optional prefixes stop two people from taking the same number. `cartable open --
 
 `cartable release <id> --owner alice` clears `owner`. Only the current owner can release the card. The status is left as it is.
 
-`cartable/approvers.md` is an optional Markdown list of people who may grant permissions (`- alice`, `- bob`). `cartable init` does not create it. When the file is absent, `cartable grant` records `Who: human`, as before. When the file is present, `cartable grant` requires `--by <name>` and refuses a name that is not on the list. The human receipt then carries that name in `Who`. `cartable check` reports an error when a human grant receipt's `Who` is neither a listed approver nor the historical value `human`.
+`cartable/approvers.md` is an optional Markdown list of people who may grant permissions (`- alice`, `- bob`). `cartable init` does not create it. When the file is absent, `cartable grant` records `Who: human`, as before. When the file is present, `cartable grant` requires `--by <name>` and refuses a name that is not on the list. The human receipt then carries that name in `Who`. With the file present, `cartable check` reports an error when a human grant receipt's `Who` is neither a listed approver nor the historical value `human`; without it, `Who` is not checked.
 
 An approver may grant their own card. Requiring a second person is a project choice, not a rule of this contract.

@@ -154,7 +154,7 @@ Checks:
 - a `done` card satisfies the `done` rules above;
 - `deploy` granted means the Rollback section is non-empty;
 - two cards share an id (`0042` is not the same id as `a-0042`);
-- a human receipt whose `Did` line records a grant other than `= false` has `Who` set to a name in `cartable/approvers.md`, or to the historical value `human`.
+- when `cartable/approvers.md` exists, a human receipt whose `Did` line records a grant other than `= false` has `Who` set to a name on that list, or to the historical value `human`. Without the file, `Who` is not checked.
 
 A `draft` card is not failed for an empty outcome, scope, or acceptance.
 
