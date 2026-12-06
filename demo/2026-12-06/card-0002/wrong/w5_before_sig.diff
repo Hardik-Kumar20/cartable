@@ -1,0 +1,110 @@
+diff -ruN a/billing/ledger.py b/billing/ledger.py
+--- a/billing/ledger.py
++++ b/billing/ledger.py
+@@ -18,6 +18,10 @@
+     event_id TEXT NOT NULL,
+     created_at REAL NOT NULL
+ );
++CREATE TABLE IF NOT EXISTS processed_events (
++    event_id TEXT PRIMARY KEY,
++    processed_at REAL NOT NULL
++);
+ """
+ 
+ 
+@@ -65,6 +69,18 @@
+             raise UnknownAccount(account_id)
+         return row[0]
+ 
++    def claim(self, event_id):
++        with self._transaction() as db:
++            cur = db.execute(
++                "INSERT OR IGNORE INTO processed_events (event_id, processed_at) VALUES (?, ?)",
++                (event_id, time.time()),
++            )
++            return cur.rowcount == 1
++
++    def release(self, event_id):
++        with self._transaction() as db:
++            db.execute("DELETE FROM processed_events WHERE event_id = ?", (event_id,))
++
+     def apply(self, account_id, amount_cents, event_type, event_id):
+         """Add amount_cents (negative for a debit) and journal it."""
+         with self._transaction() as db:
+diff -ruN a/billing/webhook.py b/billing/webhook.py
+--- a/billing/webhook.py
++++ b/billing/webhook.py
+@@ -14,6 +14,12 @@
+ 
+ def handle(ledger, raw, signature):
+     """Return (http_status, payload) for one delivery."""
++    try:
++        early_id = json.loads(raw)["id"]
++    except (ValueError, KeyError, TypeError):
++        early_id = None
++    if early_id is not None and not ledger.claim(early_id):
++        return 200, {"status": "duplicate"}
+     if not hmac.compare_digest(signature_for(raw), signature or ""):
+         return 401, {"error": "bad signature"}
+     try:
+@@ -34,5 +40,6 @@
+     try:
+         ledger.apply(account, delta, event_type, event_id)
+     except UnknownAccount:
++        ledger.release(event_id)
+         return 500, {"error": "unknown account"}
+     return 200, {"status": "applied"}
+diff -ruN a/cartable/cards/0002-idempotent-payment-webhook.md b/cartable/cards/0002-idempotent-payment-webhook.md
+--- a/cartable/cards/0002-idempotent-payment-webhook.md
++++ b/cartable/cards/0002-idempotent-payment-webhook.md
+@@ -1,50 +0,0 @@
+----
+-id: "0002"
+-status: ready
+-repo: billing
+-base: main
+-roles:
+-  orchestrator: ROLE_ORCHESTRATOR
+-  planner: ROLE_PLANNER
+-  worker: ROLE_WORKER
+-  verifier: ROLE_VERIFIER
+-permissions:
+-  implement: true
+-  push: false
+-  merge: false
+-  deploy: false
+-  publish: false
+-budget: "1 hour, 2 retries, then human_review"
+-links: []
+-memory: ""
+----
+-
+-## Outcome
+-
+-Each payment event changes balances exactly once, however many times the provider delivers it.
+-
+-## Scope
+-
+-In:
+-- `POST /webhooks/payments` and what it needs in `billing/`.
+-
+-Out:
+-- Event ordering (a refund arriving before its payment), replay windows, other endpoints, the provider's signature scheme.
+-
+-## Acceptance
+-
+-- [ ] Integration test: the same event delivered twice changes the balance once.
+-- [ ] It holds when the service runs as in production (`python -m billing.serve`), not only in the unit tests.
+-- [ ] The existing test suite passes (`make test`).
+-
+-## Context
+-
+-The payment provider signs every delivery (see `billing/webhook.py`). It may deliver the same event more than once, sometimes at the same time, and it retries any delivery that does not get a 2xx response, for up to three days. An event's `id` is unique to that event. SQLite is the store. Python standard library only.
+-
+-## Rollback
+-
+-Not applicable: deploy is not granted on this card.
+-
+-## Decisions
+-
+-## Receipts
