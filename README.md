@@ -1,10 +1,14 @@
 <div align="center">
 
+<img src="docs/img/cartable.png" alt="Cartable — a French leather schoolbag with a red clasp" width="210">
+
 # Cartable
 
 **What your agents carry from one session to the next, whatever the harness.**
 
-*A governed Obsidian Second Brain and a plain-Markdown work contract for AI agents — outside any vendor.*
+*French for **schoolbag** (`/kaʁ.tabl/`): your notebook, homework and rules travel in your bag — not inside one teacher's classroom.*
+
+A governed Obsidian Second Brain and a plain-Markdown work contract for AI agents — outside any vendor.
 
 <p>
   <a href="https://github.com/iamsupersocks/cartable/actions/workflows/ci.yml"><img src="https://github.com/iamsupersocks/cartable/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
