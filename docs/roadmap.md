@@ -5,7 +5,8 @@ Cartable is a contract first. Everything below makes it easier to adopt, measure
 ## Done
 
 - The contract, levels 0 to 3, the skill and the `AGENTS.md` adapters.
-- The [`cartable` command](../cli/) for level 0, with the `done` rule enforced.
+- The [`cartable` command](../cli/) for level 0, with the `done` rule enforced and multi-human prefixes, claims and approvers.
+- The zero-dependency [`cartable-mcp` stdio MCP server](mcp.md), read-only by default, with human-only grants kept off MCP.
 - The [instruction guard](instruction-guard.md) for shared repositories.
 - The first [field report](field-report.md).
 - The first run of the [public demo](../demo/2026-12-05/): the handover between harnesses worked; the card was too easy to test verification.
@@ -18,7 +19,6 @@ Cartable is a contract first. Everything below makes it easier to adopt, measure
 3. **`cartable stats`**: read the receipts of a folder of cards and print the field-report table, so anyone can publish their own numbers with the same method.
 4. **Scorecards per worker configuration**: first-pass acceptance and refusal reasons per model and harness, computed from receipts rather than benchmarks.
 5. **A `cartable check` GitHub Action**, so a pull request that closes a card without a verifier receipt fails CI.
-6. **An MCP server for the command**, so any MCP client can open cards, append receipts and read grants without shell access.
 
 ## Adapters wanted
 

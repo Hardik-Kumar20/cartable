@@ -1,3 +1,3 @@
-"""Level-0 Cartable command line."""
+"""Level-0 Cartable command line and stdio MCP server."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
