@@ -1,18 +1,54 @@
-# Level 3 in practice: Obsidian as long-term memory
+# Level 3 in practice: Obsidian as governed, portable memory
 
-The board says what is happening now. The vault says what was decided, why, and what comes next, months later. This page describes how we connect the two without turning the vault into a copy of the board.
+A local Markdown vault — Obsidian, or any plain folder of `.md` files — carries what should outlive a single chat or a single AI tool: who you are, how you work, what each project decided, why, and what comes next.
 
-## The split
+You do **not** need code repositories, a board (level 1) or a worker queue (level 2) to use this layer. Anyone juggling several AI assistants can start here on its own; builders then connect it to their repositories and cards so durable decisions survive months later without turning the vault into a noisy copy of the board.
 
-| Lives on the board | Lives in the vault |
-| --- | --- |
-| Cards, states, receipts, permissions | Project intent, decisions, risks, next action |
-| Everything about one unit of work | What several cards add up to |
-| Changes many times a day | Changes when something durable changes |
+## Why governed Markdown instead of auto-memory
 
-If you find yourself copying task status into a note, stop: link to the card instead.
+Built-in "memory" features inside AI apps fail in three predictable ways:
 
-## 1. Bridge each repository to its project note
+1. **Vendor lock-in.** None of the major providers wants your context to move cleanly to a competitor. Switch assistants next month and you start from zero again.
+2. **Context mush.** Assistants that infer a profile automatically from unread emails, calendars or raw chat history produce brittle caricatures and blend unrelated projects into one unstructured blob.
+3. **Memory poisoning.** When an assistant is allowed to enrich its own memory automatically while reading untrusted external data (emails, web pages, public issues, shared documents), hostile content can plant persistent false memories or instructions that hijack later sessions.
+
+Plain local Markdown with governed writes fixes all three: **you own the files, any model can read them, projects stay cleanly separated, and nothing enters long-term memory silently.**
+
+## Keeping memory clean: three layers
+
+The easiest way to avoid turning a vault into mush is to keep three scopes strictly apart:
+
+| Layer | What lives here | Changes | Never put here |
+| --- | --- | --- | --- |
+| Personal vault (cross-project) | Your role, working rules, writing or review preferences, reusable methods, index of active projects | Slowly, when your habits or priorities actually change | Raw chat dumps, auto-scraped inbox profiles, secrets |
+| Project memory (vault project note, or `cartable/memory/decisions.md`) | Project intent, dated decisions and their reason, lasting risks, next action | When something durable changes | Step-by-step task logs, copies of live cards |
+| Execution state (cards / board) | Outcome, scope, acceptance, permissions, receipts | Many times a day | Long-term prose, credentials |
+
+If you find yourself copying task status or full transcripts into a note, stop: link to the card instead, or write a three-line decision.
+
+## Starting with the vault alone (no code, no board)
+
+If you don't write code — or simply want every assistant (Claude, ChatGPT, Codex, Cursor, a local model) to share the same clean context without re-explaining yourself — a minimal folder is enough:
+
+```text
+vault/
+  profile.md            ← short working context: role, style, constraints
+  methods/              ← reusable checklists, templates, writing or analysis rules
+  projects/
+    project-a.md        ← intent, dated decisions + why, risks, next action
+    project-b.md
+```
+
+Four habits keep it light and accurate:
+
+1. **Read freely, scope narrowly.** Give your assistant read access to the vault (local folder or read-only MCP), and point each session at `profile.md` plus the one `projects/<name>.md` that matters — not the whole vault at once, so projects don't bleed into each other.
+2. **Write rarely, never silently.** At the end of a useful session, ask the assistant for a short closing recap (`done / decisions / risks / next action`). Review it before saving it — or require an explicit write gate.
+3. **Never connect untrusted intake to unattended memory writes.** An assistant reading emails, web pages or third-party messages may summarise them for you, never silently commit them into your profile or project notes.
+4. **Switch models at will.** When a new tool ships, point it at the same folder. Your context, methods and project history come with you on the first prompt.
+
+## For builders: connecting repositories and cards
+
+### 1. Bridge each repository to its project note
 
 Code repositories usually live outside the vault, so an agent working in one cannot find the project note by itself. Add a short bridge to the repository's `AGENTS.md`:
 
@@ -38,7 +74,7 @@ If the note is unreachable, continue with local technical work only and say that
 
 One bridge per repository, one project note per project. A small index note listing every bridged repository helps when you have many.
 
-## 2. Close the loop when a card closes
+### 2. Close the loop when a card closes
 
 When an orchestrator closes a card, it asks whether the card is **significant**. A card is significant if it changed at least one of:
 
@@ -79,9 +115,11 @@ The card records `memory: "written: <note>"`. If agents may not write to the vau
 
 **Never** write raw logs, secrets, full conversations or a duplicate of the live board into the vault, and don't add tags, properties or note types to the vault's structure just to represent cards.
 
-## 3. Give agents governed access
+## Governed agent access
 
-Agents need to read the vault often and write to it rarely. We use [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp), which offers both modes:
+Agents need to read the vault often and write to it rarely. Never combine untrusted external ingestion (email, web browsing, public issues) with unattended write access to long-term memory.
+
+We use [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp), which offers both modes:
 
 - **Read-only, without Obsidian running**, on a synchronised copy of the vault. Good for servers and background workers.
 - **Live, with governed writes**, through Obsidian Desktop. Each write goes through `plan → apply → status`, and fails closed when the result cannot be reconciled with the plan.
