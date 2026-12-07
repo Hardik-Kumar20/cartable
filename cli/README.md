@@ -213,6 +213,33 @@ cartable check
 
 Installing this package also installs `cartable-mcp`, a zero-dependency stdio MCP server exposing the same card, receipt, status, claim, and check operations (`--allow-mutations` required for writes; grants stay human-only on the CLI). See [docs/mcp.md](../docs/mcp.md) for Claude Code, Codex, Cursor, T3 Code, and Hermes configuration.
 
+## GitHub Action
+
+This repository ships a composite GitHub Action ([`action.yml`](../action.yml)) so any project can run `cartable check` — and optionally `cartable verify-grants` — on pull requests:
+
+```yaml
+name: Cartable
+
+on:
+  pull_request:
+
+jobs:
+  cartable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # required when verify-grants is true
+      - uses: iamsupersocks/cartable@main
+        with:
+          root: .
+          verify-grants: "true"   # optional: check SSH/GPG signatures on grants
+          base: origin/${{ github.base_ref }}
+          allowed-signers: ${{ secrets.CARTABLE_ALLOWED_SIGNERS }}
+```
+
+For `cartable check` alone, omit `fetch-depth: 0`, `verify-grants`, `base`, and `allowed-signers`. When `allowed-signers` is passed inline (from a repository secret), the action writes it to a `0600` temporary file outside `$GITHUB_WORKSPACE` and deletes it on exit.
+
 ## License
 
 MIT.

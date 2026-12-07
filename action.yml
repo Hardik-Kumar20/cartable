@@ -1,0 +1,96 @@
+name: "Cartable Check"
+description: "Lint Cartable Markdown cards and optionally verify cryptographic git signatures on human grants."
+
+inputs:
+  root:
+    description: "Project root containing cartable/ (or the cartable/ directory itself)."
+    required: false
+    default: "."
+  card-id:
+    description: "Optional single card id to check instead of all cards."
+    required: false
+    default: ""
+  python-version:
+    description: "Python version to set up (3.10 or newer)."
+    required: false
+    default: "3.12"
+  verify-grants:
+    description: "Set to 'true' to also run `cartable verify-grants` on git history and working tree."
+    required: false
+    default: "false"
+  base:
+    description: "Optional git base ref for `cartable verify-grants` (e.g. origin/main)."
+    required: false
+    default: ""
+  allowed-signers:
+    description: "Inline SSH allowed_signers content (recommended from a GitHub Actions secret)."
+    required: false
+    default: ""
+  allowed-signers-file:
+    description: "Path to an SSH allowed_signers file located outside the repository."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Run cartable check
+      shell: bash
+      env:
+        CARTABLE_ACTION_PATH: ${{ github.action_path }}
+        CARTABLE_ROOT: ${{ inputs.root }}
+        CARTABLE_CARD_ID: ${{ inputs.card-id }}
+      run: |
+        set -euo pipefail
+        export PYTHONPATH="${CARTABLE_ACTION_PATH}/cli${PYTHONPATH:+:${PYTHONPATH}}"
+        args=("check" "--root" "${CARTABLE_ROOT}")
+        if [[ -n "${CARTABLE_CARD_ID}" ]]; then
+          args+=("${CARTABLE_CARD_ID}")
+        fi
+        python -m cartable_cli "${args[@]}"
+
+    - name: Run cartable verify-grants
+      if: ${{ inputs.verify-grants == 'true' }}
+      shell: bash
+      env:
+        CARTABLE_ACTION_PATH: ${{ github.action_path }}
+        CARTABLE_ROOT: ${{ inputs.root }}
+        CARTABLE_CARD_ID: ${{ inputs.card-id }}
+        CARTABLE_BASE: ${{ inputs.base }}
+        CARTABLE_SIGNERS_INLINE: ${{ inputs.allowed-signers }}
+        CARTABLE_SIGNERS_FILE: ${{ inputs.allowed-signers-file }}
+      run: |
+        set -euo pipefail
+        export PYTHONPATH="${CARTABLE_ACTION_PATH}/cli${PYTHONPATH:+:${PYTHONPATH}}"
+        signers_file="${CARTABLE_SIGNERS_FILE}"
+        tmp_signers=""
+        cleanup() {
+          if [[ -n "${tmp_signers}" && -f "${tmp_signers}" ]]; then
+            rm -f "${tmp_signers}"
+          fi
+        }
+        trap cleanup EXIT
+
+        if [[ -n "${CARTABLE_SIGNERS_INLINE}" ]]; then
+          tmp_signers="$(mktemp "${RUNNER_TEMP:-/tmp}/cartable-allowed-signers.XXXXXX")"
+          chmod 600 "${tmp_signers}"
+          printf '%s\n' "${CARTABLE_SIGNERS_INLINE}" > "${tmp_signers}"
+          signers_file="${tmp_signers}"
+        fi
+
+        args=("verify-grants" "--root" "${CARTABLE_ROOT}")
+        if [[ -n "${CARTABLE_BASE}" ]]; then
+          args+=("--base" "${CARTABLE_BASE}")
+        fi
+        if [[ -n "${signers_file}" ]]; then
+          args+=("--allowed-signers" "${signers_file}")
+        fi
+        if [[ -n "${CARTABLE_CARD_ID}" ]]; then
+          args+=("${CARTABLE_CARD_ID}")
+        fi
+        python -m cartable_cli "${args[@]}"

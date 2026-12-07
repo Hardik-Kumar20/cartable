@@ -28,3 +28,61 @@ jobs:
         run: python -m pytest -q
       - name: Lint Cartable cards
         run: PYTHONPATH=cli python -m cartable_cli check
+
+  action-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Passing run against repository example card
+        uses: ./
+        with:
+          root: .
+      - name: Create signed-grant fixture repository
+        id: signed
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="${RUNNER_TEMP}/signed-repo"
+          keys="${RUNNER_TEMP}/signed-keys"
+          mkdir -p "${repo}" "${keys}"
+          ssh-keygen -q -t ed25519 -N "" -C "ci@example.com" -f "${keys}/id_ed25519"
+          pub="$(cat "${keys}/id_ed25519.pub")"
+          git -C "${repo}" init -b main
+          git -C "${repo}" config user.name "CI Human"
+          git -C "${repo}" config user.email "ci@example.com"
+          PYTHONPATH="${GITHUB_WORKSPACE}/cli" python -m cartable_cli init --root "${repo}"
+          PYTHONPATH="${GITHUB_WORKSPACE}/cli" python -m cartable_cli open --root "${repo}" --title "Action smoke" --outcome "Verified via Action"
+          git -C "${repo}" add -A
+          git -C "${repo}" commit --no-gpg-sign -m "open card"
+          PYTHONPATH="${GITHUB_WORKSPACE}/cli" python -m cartable_cli grant --root "${repo}" 0001 merge=8c41d07
+          git -C "${repo}" add -A
+          git -C "${repo}" -c gpg.format=ssh -c "user.signingkey=${keys}/id_ed25519" commit -S -m "signed grant"
+          {
+            echo "repo=${repo}"
+            echo "signers=ci@example.com ${pub}"
+          } >> "${GITHUB_OUTPUT}"
+      - name: Passing run with verify-grants and inline allowed-signers
+        uses: ./
+        with:
+          root: ${{ steps.signed.outputs.repo }}
+          verify-grants: "true"
+          allowed-signers: ${{ steps.signed.outputs.signers }}
+      - name: Failing run catches a card marked done without a verifier receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          bad="${RUNNER_TEMP}/bad-card-repo"
+          mkdir -p "${bad}"
+          PYTHONPATH="${GITHUB_WORKSPACE}/cli" python -m cartable_cli init --root "${bad}"
+          card="$(PYTHONPATH="${GITHUB_WORKSPACE}/cli" python -m cartable_cli open --root "${bad}" --title "Unverified done" --outcome "Must fail")"
+          sed -i 's/^status: draft/status: done/' "${card}"
+          set +e
+          out="$(PYTHONPATH="${GITHUB_WORKSPACE}/cli" python -m cartable_cli check --root "${bad}" 2>&1)"
+          rc=$?
+          set -e
+          echo "${out}"
+          if [[ "${rc}" -eq 0 ]]; then
+            echo "Expected cartable check to fail on unverified done card" >&2
+            exit 1
+          fi
+          grep -q "no verifier receipt" <<< "${out}"

@@ -174,7 +174,7 @@ Every open item below is small and self-contained — see [CONTRIBUTING.md](CONT
 | Surface | Ready | Open for contributions |
 | --- | --- | --- |
 | **Harnesses** | [`AGENTS.md`](adapters/AGENTS.md), [`CLAUDE.md`](adapters/CLAUDE.md), [Cursor](adapters/cursor/cartable.mdc), [T3 Code](docs/t3-code.md), [Agent Skill](skill/cartable/SKILL.md) | [Gemini CLI (#7)](https://github.com/iamsupersocks/cartable/issues/7), [Windsurf / Cline / Aider / Zed / OpenCode (#8)](https://github.com/iamsupersocks/cartable/issues/8) |
-| **CLI, MCP & Security** | [`cartable` CLI](cli/), [`cartable verify-grants`](cli/README.md#verify-grants), [`cartable-mcp`](docs/mcp.md), [`instruction_guard.py`](docs/instruction-guard.md) | [GitHub Action for `cartable check` (#9)](https://github.com/iamsupersocks/cartable/issues/9), [`cartable stats` (#10)](https://github.com/iamsupersocks/cartable/issues/10) |
+| **CLI, MCP & Security** | [`cartable` CLI](cli/), [`cartable verify-grants`](cli/README.md#verify-grants), [`cartable-mcp`](docs/mcp.md), [GitHub Action](action.yml), [`instruction_guard.py`](docs/instruction-guard.md) | [`cartable stats` (#10)](https://github.com/iamsupersocks/cartable/issues/10) |
 | **Level 1 · Boards** | [Vikunja guide](docs/vikunja.md) | [GitHub Projects (#11)](https://github.com/iamsupersocks/cartable/issues/11), Linear, Plane, Kanboard, Kairélys |
 | **Level 2 · Queues** | [Hermes Kanban guide](docs/hermes.md) | Any queue with dependencies and isolated worktrees |
 | **Level 3 · Memory** | [Obsidian + Optimike Obsidian MCP](docs/obsidian.md) | Other local-first note systems with governed writes |
