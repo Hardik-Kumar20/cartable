@@ -75,7 +75,7 @@ jobs:
           mkdir -p "${bad}"
           PYTHONPATH="${GITHUB_WORKSPACE}/cli" python -m cartable_cli init --root "${bad}"
           card="$(PYTHONPATH="${GITHUB_WORKSPACE}/cli" python -m cartable_cli open --root "${bad}" --title "Unverified done" --outcome "Must fail")"
-          sed -i 's/^status: draft$/status: done/' "${card}"
+          sed -i 's/^status: draft/status: done/' "${card}"
           set +e
           out="$(PYTHONPATH="${GITHUB_WORKSPACE}/cli" python -m cartable_cli check --root "${bad}" 2>&1)"
           rc=$?
