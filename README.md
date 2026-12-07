@@ -150,6 +150,7 @@ The contract and levels 1 to 3 run one person's daily work across several harnes
 
 ## Related projects
 
+- [Margelle](https://margelle.net/): a ready-made Obsidian PKM vault and guided method built on the same portable-notes principle (keep your notes in plain Markdown, switch AI without starting over, approve before writing; in French), alongside free Obsidian + AI guides at [Optimike](https://www.optimike.net/).
 - [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp): governed read and write access to an Obsidian vault, used here for level 3.
 - [Kairélys](https://github.com/optimikelabs/kairelys): task management for humans and agents inside Obsidian. A possible level 1–2 backend for people who want everything in the vault.
 

@@ -28,24 +28,28 @@ If you find yourself copying task status or full chat transcripts into your Seco
 
 ## Starting with the vault alone (no code, no board)
 
-If you don't write code — or simply want every assistant (Claude, ChatGPT, Codex, Cursor, a local model) to share your Second Brain without re-explaining yourself — a minimal folder structure is enough:
+Cartable does not ship a full PKM methodology — designing a good note system takes craft, and most people waste weeks tweaking plugins and tags instead of taking notes. You have two good ways to start:
+
+- **Want a ready-made, battle-tested Obsidian PKM vault?** Look at **[Margelle](https://margelle.net/)** (by the creator of Optimike Obsidian MCP — a complete plain-Markdown vault and guided method built on the same principle: *change your AI without touching your notes, and approve before it writes*; in French) and the free Obsidian + AI guides on **[Optimike](https://www.optimike.net/)**.
+- **Want to roll a minimal vault yourself in five minutes?** Keep it deliberately small — four folders/files are enough to share a clean Second Brain across Claude, ChatGPT, Codex, Cursor or a local model without over-engineering:
 
 ```text
 vault/
   knowledge/            ← your Second Brain: readings, clippings, research, notes & links
-  profile.md            ← short working context: role, style, constraints
+  profile.md            ← short working context: role, style, constraints (1 page max)
   methods/              ← reusable checklists, templates, writing or analysis rules
   projects/
     project-a.md        ← intent, dated decisions + why, risks, next action
     project-b.md
 ```
 
-Four habits keep it light, human-readable and accurate:
+Five practical rules so you don't waste time or drown the vault:
 
-1. **Read freely, scope narrowly.** Give your assistant read access to the vault (local folder or read-only MCP), and point each session at the relevant notes or `projects/<name>.md` plus `profile.md` — not the whole vault at once, so projects don't bleed into each other.
-2. **Turn sessions into durable notes, never raw dumps.** At the end of a useful session, ask the assistant to propose either a clean note/synthesis for `knowledge/` or a short project recap (`done / decisions / risks / next action`). Review it before saving it — or require an explicit write gate.
-3. **Never connect untrusted intake to unattended memory writes.** An assistant reading emails, web pages or third-party messages may summarise them for you, never silently commit them into your Second Brain or project notes.
-4. **Switch models at will.** When a new tool ships, point it at the same vault. Your knowledge, methods and project history come with you on the first prompt.
+1. **Start with notes, not plugins.** Plain `.md` files and standard links (`[[note]]`) work in every tool and survive forever. Avoid heavy plugin schemas or tag taxonomies until you actually feel the need.
+2. **Read freely, scope narrowly.** Give your assistant read access to the vault (local folder or read-only MCP), and point each session at the relevant notes or `projects/<name>.md` plus `profile.md` — not the whole vault at once, so projects don't bleed into each other.
+3. **Turn sessions into durable notes, never raw dumps.** At the end of a useful session, ask the assistant to propose either a clean note/synthesis for `knowledge/` or a short project recap (`done / decisions / risks / next action`). Review it before saving it — or require an explicit write gate.
+4. **Never connect untrusted intake to unattended memory writes.** An assistant reading emails, web pages or third-party messages may summarise them for you, never silently commit them into your Second Brain or project notes.
+5. **Switch models at will.** When a new tool ships, point it at the same vault. Your knowledge, methods and project history come with you on the first prompt.
 
 ## For builders: connecting repositories and cards
 
