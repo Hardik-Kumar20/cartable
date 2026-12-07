@@ -8,7 +8,7 @@
 
 *French for **schoolbag** (`/kaʁ.tabl/`): your notebook, homework and rules travel in your bag — not inside one teacher's classroom.*
 
-A governed Obsidian Second Brain and a plain-Markdown work contract for AI agents — outside any vendor.
+**Interoperable context you actually own:** a governed Obsidian Second Brain and a plain-Markdown work contract for AI agents, built on `AGENTS.md`, Agent Skills, and MCP — for solo builders and git teams alike.
 
 <p>
   <a href="https://github.com/iamsupersocks/cartable/actions/workflows/ci.yml"><img src="https://github.com/iamsupersocks/cartable/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -38,12 +38,12 @@ A governed Obsidian Second Brain and a plain-Markdown work contract for AI agent
 </picture>
 
 <table>
+<tr><td><b>Interoperable context, no walled garden</b></td><td>Built on open standards (<code>AGENTS.md</code>, Agent Skills, <a href="docs/mcp.md"><code>cartable-mcp</code></a>) and plain local Markdown — not a proprietary cloud database. Unlike vendor interoperability pledges that keep memories and internal state locked inside each app, your Second Brain, project decisions and in-flight work travel together.</td></tr>
 <tr><td><b>Governed Second Brain (Obsidian)</b></td><td>Your notes, readings, methods and project decisions live in plain local Markdown — readable by any AI, written only through a human gate or fail-closed MCP. No vendor lock-in, no inbox mush, no memory poisoning. Works standalone without code (<a href="docs/obsidian.md">guide</a>).</td></tr>
 <tr><td><b>Sits above every harness</b></td><td>Claude Code, Codex, Cursor, OpenCode, Grok Build, Hermes, T3 Code, local models: Cartable does not compete with your agents — it gives them one portable contract so you can stop one tool mid-task and resume with another.</td></tr>
 <tr><td><b>Independent verification</b></td><td>The agent that wrote the change never approves it. A fresh verifier checks the real artifacts against acceptance criteria and can refuse — in our <a href="docs/field-report.md">20-week field report</a>, <b>1 card in 11 was refused</b>, including 40 whose worker tests were green.</td></tr>
 <tr><td><b>Commit-bound human permissions</b></td><td><code>implement</code>, <code>push</code>, <code>merge</code>, <code>deploy</code> and <code>publish</code> are explicit grants, bound to an exact commit SHA. Grants stay human-only — never exposed to agents over MCP.</td></tr>
-<tr><td><b>Zero-dependency CLI + MCP server</b></td><td><code>pip install ./cli</code> installs both <code>cartable</code> and <a href="docs/mcp.md"><code>cartable-mcp</code></a> (Python 3.10+ stdlib only). One JSON block plugs cards, receipts and linting into Claude Code, Codex, Cursor, T3 Code or Hermes.</td></tr>
-<tr><td><b>Multi-human over plain git</b></td><td>Optional id prefixes (<code>a-0001</code>), <code>cartable claim</code>/<code>release</code> using git push as the referee, and <code>cartable/approvers.md</code> — no central server required.</td></tr>
+<tr><td><b>Solo or multi-human over plain git</b></td><td>Plain Markdown works for one person on a laptop and scales to teams over git: optional id prefixes (<code>a-0001</code>), <code>cartable claim</code>/<code>release</code> with git push as the referee, and <code>cartable/approvers.md</code> — no central server required.</td></tr>
 </table>
 
 > This repository was previously `planka-hermes-kanban`. The earlier material is kept in [`legacy/`](legacy/).
