@@ -1,8 +1,31 @@
+<div align="center">
+
 # Cartable
 
 **What your agents carry from one session to the next, whatever the harness.**
 
-A portable contract for two things AI vendors keep locked inside their own chats: **a governed Second Brain & memory** (your knowledge, methods and project decisions in plain Markdown, readable by any assistant without turning into noise) and **verified multi-agent work** (one card per task, a planner, isolated workers, an independent verifier and a human who grants). Plain Markdown files first — a vault, a board and a queue only when you need them.
+*A governed Obsidian Second Brain and a plain-Markdown work contract for AI agents — outside any vendor.*
+
+<p>
+  <a href="https://github.com/iamsupersocks/cartable/actions/workflows/ci.yml"><img src="https://github.com/iamsupersocks/cartable/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2ea043?style=flat-square" alt="License: MIT"></a>
+  <a href="cli/pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+"></a>
+  <a href="docs/mcp.md"><img src="https://img.shields.io/badge/MCP-cartable--mcp-6d28d9?style=flat-square" alt="MCP: cartable-mcp"></a>
+  <a href="cli/"><img src="https://img.shields.io/badge/Runtime_Deps-Zero-24292f?style=flat-square" alt="Zero runtime dependencies"></a>
+  <a href="docs/field-report.md"><img src="https://img.shields.io/badge/Field_Report-2%2C288_cards-2563eb?style=flat-square" alt="2,288 cards measured"></a>
+</p>
+
+<p>
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="docs/obsidian.md">Obsidian Second Brain</a> ·
+  <a href="docs/mcp.md">MCP Server</a> ·
+  <a href="docs/contract.md">Contract</a> ·
+  <a href="#twenty-weeks-of-real-work">Field Report</a> ·
+  <a href="#ecosystem--contributions-wanted">Ecosystem</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
+
+</div>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/architecture-dark.svg">
@@ -10,7 +33,53 @@ A portable contract for two things AI vendors keep locked inside their own chats
   <img alt="Cartable architecture: interchangeable AI assistants and coding agents on top, the plain-Markdown Cartable contract in the middle (cards with Plan/Build/Verify/Human GO and optional board/queue, alongside a direct standalone vault path), and governed local memory in Obsidian at the bottom." src="docs/img/architecture-light.svg">
 </picture>
 
+<table>
+<tr><td><b>Governed Second Brain (Obsidian)</b></td><td>Your notes, readings, methods and project decisions live in plain local Markdown — readable by any AI, written only through a human gate or fail-closed MCP. No vendor lock-in, no inbox mush, no memory poisoning. Works standalone without code (<a href="docs/obsidian.md">guide</a>).</td></tr>
+<tr><td><b>Sits above every harness</b></td><td>Claude Code, Codex, Cursor, OpenCode, Grok Build, Hermes, T3 Code, local models: Cartable does not compete with your agents — it gives them one portable contract so you can stop one tool mid-task and resume with another.</td></tr>
+<tr><td><b>Independent verification</b></td><td>The agent that wrote the change never approves it. A fresh verifier checks the real artifacts against acceptance criteria and can refuse — in our <a href="docs/field-report.md">20-week field report</a>, <b>1 card in 11 was refused</b>, including 40 whose worker tests were green.</td></tr>
+<tr><td><b>Commit-bound human permissions</b></td><td><code>implement</code>, <code>push</code>, <code>merge</code>, <code>deploy</code> and <code>publish</code> are explicit grants, bound to an exact commit SHA. Grants stay human-only — never exposed to agents over MCP.</td></tr>
+<tr><td><b>Zero-dependency CLI + MCP server</b></td><td><code>pip install ./cli</code> installs both <code>cartable</code> and <a href="docs/mcp.md"><code>cartable-mcp</code></a> (Python 3.10+ stdlib only). One JSON block plugs cards, receipts and linting into Claude Code, Codex, Cursor, T3 Code or Hermes.</td></tr>
+<tr><td><b>Multi-human over plain git</b></td><td>Optional id prefixes (<code>a-0001</code>), <code>cartable claim</code>/<code>release</code> using git push as the referee, and <code>cartable/approvers.md</code> — no central server required.</td></tr>
+</table>
+
 > This repository was previously `planka-hermes-kanban`. The earlier material is kept in [`legacy/`](legacy/).
+
+---
+
+## Quick Start
+
+### Path A — Obsidian Second Brain alone (no code, no board)
+
+Want every AI assistant (Claude, ChatGPT, Codex, Cursor, local models) to share your Second Brain without vendor lock-in or auto-memory noise? Start straight at **Level 3**:
+
+- **Want a ready-made Obsidian PKM vault?** Look at **[Margelle](https://margelle.net/)** (in French, by the creator of Optimike Obsidian MCP) and the free Obsidian + AI guides at **[Optimike](https://www.optimike.net/)**.
+- **Want a 5-minute minimal DIY vault?** Follow [docs/obsidian.md](docs/obsidian.md) (`knowledge/`, `profile.md`, `methods/`, `projects/*.md`, read freely + approve every write).
+
+### Path B — Multi-agent work in a code repository (CLI + MCP)
+
+```bash
+pip install ./cli          # installs `cartable` and `cartable-mcp` (Python 3.10+, zero deps)
+cartable init              # creates cartable/cards/_template.md and cartable/memory/decisions.md
+cartable open --title "Rate limit login" \
+  --outcome "POST /login returns 429 on the sixth attempt from one client within a minute."
+```
+
+Add the eight rules from [`adapters/AGENTS.md`](adapters/AGENTS.md) to your repository's `AGENTS.md` (or use [`adapters/`](adapters/) for harnesses that read another file), and plug **`cartable-mcp`** into Claude Code, Codex, Cursor, T3 Code or Hermes:
+
+```json
+{
+  "mcpServers": {
+    "cartable": {
+      "command": "cartable-mcp",
+      "args": ["--root", "/path/to/your/project", "--allow-mutations"]
+    }
+  }
+}
+```
+
+`cartable-mcp` is read-only without `--allow-mutations`, pins `--root`, supports `--allowed-roles worker|verifier`, and never exposes `cartable_grant` or `role="human"` to agents. Full reference: [docs/mcp.md](docs/mcp.md).
+
+---
 
 ## Why
 
@@ -38,10 +107,7 @@ A local Markdown vault (such as Obsidian) works first as a real **human Second B
 
 Agents read freely, write rarely, and never silently rewrite your Second Brain from untrusted inputs.
 
-### Two ways in
-
-- **Anyone using multiple assistants (no code required):** start directly with your Obsidian / local Markdown Second Brain and governed read/write rules — see [docs/obsidian.md](docs/obsidian.md). No git workflow, no board, no worker queue.
-- **Builders running coding agents:** start with cards in your repository ([level 0](#start-in-five-minutes-level-0)), connect your vault so durable decisions graduate into your Second Brain without task noise, and add a board or queue only when you run agents in parallel.
+---
 
 ## Twenty weeks of real work
 
@@ -55,6 +121,8 @@ We run our own work this way. From July to December 2026, one person's board wen
 - **388 of 391 human grants** name the exact commit or item they cover.
 
 Method, limits and raw counts: [docs/field-report.md](docs/field-report.md). Counts only; no titles, projects or text left the board.
+
+---
 
 ## The contract on one screen
 
@@ -78,65 +146,65 @@ Three rules make it work:
 
 The full specification is in [docs/contract.md](docs/contract.md).
 
+---
+
 ## Four levels, one contract
 
-You don't need a server to start, and the levels are not a staircase you must climb in order. Each level adds one capability and can be replaced by an equivalent tool — or used on its own (for example, starting directly at **Level 3** for clean, portable memory across assistants without a board or a worker queue).
+You don't need a server to start, and the levels are not a staircase you must climb in order. Each level adds one capability and can be replaced by an equivalent tool — or used on its own (for example, starting directly at **Level 3** for a governed Obsidian Second Brain without a board or a worker queue).
 
 | Level | Adds | What we use | Swap for |
 | --- | --- | --- | --- |
-| 0. Files | Cards and receipts in the repository | Markdown in [`cartable/`](cartable/) | Any folder versioned with the code |
+| 0. Files | Cards and receipts in the repository | Markdown in [`cartable/`](cartable/) + [`cartable-mcp`](docs/mcp.md) | Any folder versioned with the code |
 | 1. Board | A shared view for humans | Vikunja (self-hosted) | Any board with an API |
 | 2. Queue | Execution order, dependencies, isolated workers | The Kanban of [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Any task queue agents can claim from |
-| 3. Memory | Portable context, project decisions and history that outlive chats and cards | Obsidian, through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp) | Any local Markdown or notes system with governed writes |
+| 3. Memory | Human-first Second Brain, project decisions and history | Obsidian, through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp) | Any local Markdown or notes system with governed writes |
 
 Details, costs and when to move up a level: [docs/levels.md](docs/levels.md). How we run each level in practice:
 
+- [MCP server (`cartable-mcp`)](docs/mcp.md): zero-dependency stdio server for Claude Code, Codex, Cursor, T3 Code and Hermes.
 - [Vikunja board](docs/vikunja.md): layout, agent account, grants an agent can match.
 - [Queue with planner and isolated workers](docs/hermes.md), with an [example worker configuration](examples/workers.example.yaml).
-- [Obsidian memory](docs/obsidian.md): starting with a portable vault alone (no code or board required), keeping personal context, project decisions and live tasks separate, bridging repositories to project notes, and governing agent writes against noise and memory poisoning.
+- [Obsidian Second Brain & memory](docs/obsidian.md): starting with a portable vault alone (Margelle / Optimike or 5-minute DIY), keeping the three layers separate, bridging repositories to project notes, and governing agent writes against noise and memory poisoning.
 
 Two more pieces apply at every level:
 
 - [Agent Skill](skill/cartable/SKILL.md): the procedure as a portable skill, for harnesses that load skills.
 - [Instruction guard](docs/instruction-guard.md): in a shared repository, check who changed `AGENTS.md`, `CLAUDE.md` and similar files before your agents obey them.
 
-## Start in five minutes (level 0)
+---
 
-1. Copy the [`cartable/`](cartable/) folder to the root of your repository.
-2. Add the section from [`adapters/AGENTS.md`](adapters/AGENTS.md) to your repository's `AGENTS.md`.
-3. For harnesses that don't read `AGENTS.md`, use the matching file in [`adapters/`](adapters/).
-4. Write your next task as a card from [`cartable/cards/_template.md`](cartable/cards/_template.md) and hand it to any agent.
+## Ecosystem & contributions wanted
 
-Every harness gets the same instructions, eight rules long.
+Cartable is meant to be neutral infrastructure shared across harnesses, boards and note systems. Every empty slot below is a small, self-contained PR — see [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/roadmap.md](docs/roadmap.md).
 
-Optional: the [`cartable` command](cli/) (`pip install ./cli`, Python 3.10+, no dependencies) creates cards, appends receipts and grants, and refuses `done` without a verifier receipt after the last worker receipt. `cartable check` lints the cards in CI.
+| Surface | Ready | Open for contributions |
+| --- | --- | --- |
+| **Harnesses** | [`AGENTS.md`](adapters/AGENTS.md), [`CLAUDE.md`](adapters/CLAUDE.md), [Cursor](adapters/cursor/cartable.mdc), [T3 Code](docs/t3-code.md), [Agent Skill](skill/cartable/SKILL.md) | [Gemini CLI (#7)](https://github.com/iamsupersocks/cartable/issues/7), [Windsurf / Cline / Aider / Zed / OpenCode (#8)](https://github.com/iamsupersocks/cartable/issues/8) |
+| **CLI, MCP & CI** | [`cartable` CLI](cli/), [`cartable-mcp`](docs/mcp.md), [`instruction_guard.py`](docs/instruction-guard.md) | [GitHub Action for `cartable check` (#9)](https://github.com/iamsupersocks/cartable/issues/9), [`cartable stats` (#10)](https://github.com/iamsupersocks/cartable/issues/10) |
+| **Level 1 · Boards** | [Vikunja guide](docs/vikunja.md) | [GitHub Projects (#11)](https://github.com/iamsupersocks/cartable/issues/11), Linear, Plane, Kanboard, Kairélys |
+| **Level 2 · Queues** | [Hermes Kanban guide](docs/hermes.md) | Any queue with dependencies and isolated worktrees |
+| **Level 3 · Second Brain** | [Obsidian + Optimike Obsidian MCP](docs/obsidian.md), [Margelle PKM](https://margelle.net/) | Other local-first note systems with governed writes |
+| **Field data & demos** | [20-week field report](docs/field-report.md), [Demo 1](demo/2026-12-05/), [Demo 2](demo/2026-12-06/), [Replay protocol](demo/replay-refused-cards.md) | [Share your field report (#12)](https://github.com/iamsupersocks/cartable/issues/12), real refused cards |
+
+We run this repository with its own contract: every non-trivial PR carries a card or receipt and passes `pytest -q tests`, `cli` tests and `cartable check` in CI.
+
+---
 
 ## Isn't this a lot of ceremony?
 
 More than "ask the agent and merge". Here is what it costs and what it bought us.
 
-**The cost.** A card is about ten lines, written once. A verifier is one more agent pass, on another provider when you can. A grant is one line. Trivial changes skip the card entirely: one file, nothing beyond the request, easy to revert, obvious check (see the [skill](skill/cartable/SKILL.md)). The [`cartable` command](cli/) and the queue write the receipts, so nobody types them by hand.
+**The cost.** A card is about ten lines, written once. A verifier is one more agent pass, on another provider when you can. A grant is one line. Trivial changes skip the card entirely: one file, nothing beyond the request, easy to revert, obvious check (see the [skill](skill/cartable/SKILL.md)). The [`cartable` CLI](cli/), [`cartable-mcp`](docs/mcp.md) and the queue write the receipts, so nobody types them by hand.
 
 **What it bought.** One card in eleven that reached the verifier was refused, and most refusals were the expensive kind: production, security, a missing guard. A quarter of the cards still went from contract to done in under 1.4 hours.
 
-The ceremony is the part that lets you change model, harness or machine on Monday without losing Friday's work. If it doesn't pay for itself on your project, stay at level 0, or don't use it.
+The ceremony is the part that lets you change model, harness or machine on Monday without losing Friday's work. If it doesn't pay for itself on your project, stay at level 0, use the Obsidian vault alone, or don't use it.
 
 ## Run it in T3 Code
 
 [T3 Code](https://github.com/pingdotgg/t3code) runs Claude Code, Codex, OpenCode, Grok Build and other agents side by side in one window. Cartable gives them one contract: orchestrator in your main thread, planner and verifier on other providers, workers in their own worktrees, and the card as the only state. [docs/t3-code.md](docs/t3-code.md) walks one card through it end to end.
 
 Nothing here depends on T3 Code. The same card runs from a terminal, another GUI or a board.
-
-## Contribute
-
-Cartable gets better with every harness, board and field report it meets. Good first contributions:
-
-- an **adapter** for a harness or a board we don't cover yet;
-- **your own field report**: run some work through the contract and publish the counts, method and limits;
-- a **card for the demo that today's models get wrong**: the [first](demo/2026-12-05/) and [second](demo/2026-12-06/) runs were passed by every configuration, controls included;
-- an item from the [roadmap](docs/roadmap.md): `cartable stats`, a GitHub Action, an MCP server.
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md). We run this repository with its own contract.
 
 ## Status
 
