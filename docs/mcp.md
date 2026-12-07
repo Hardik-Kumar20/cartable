@@ -22,6 +22,7 @@ PYTHONPATH=/path/to/cartable/cli python3 -m cartable_cli.mcp_server --root /path
 - **No `human` role over MCP.** `cartable_receipt` and `cartable_status` accept only `planner`, `worker`, `verifier`, and `orchestrator`.
 - **Optional role scoping.** Pass `--allowed-roles worker` for a worker profile or `--allowed-roles verifier` for a verifier profile.
 - **Pinned `--root`.** When `--root /path/to/project` is passed at startup, per-call `root` overrides are refused so an agent cannot read or edit cards outside that project.
+- **Boundary note:** `cartable-mcp` enforces these rules on the MCP surface, not on direct shell or file-editing tools. If an agent can also edit `cartable/cards/*.md` directly on disk, run `cartable verify-grants --allowed-signers <out-of-repo-file>` in CI (or use a level-1 board with separate accounts) so unsigned or rogue-signed permission edits fail closed.
 
 ## Tools
 

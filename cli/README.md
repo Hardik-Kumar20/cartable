@@ -158,6 +158,17 @@ Checks:
 
 A `draft` card is not failed for an empty outcome, scope, or acceptance.
 
+### verify-grants
+
+Verify cryptographic git signatures (SSH `allowed_signers` or GPG) on every commit that introduces or modifies a permission grant (`permissions.<grant>`) or appends a `### Receipt — human` block, and fail closed on any uncommitted grant edit in the working tree.
+
+```bash
+cartable verify-grants --allowed-signers ~/.config/cartable/allowed_signers
+cartable verify-grants --base origin/main --allowed-signers ~/.config/cartable/allowed_signers
+```
+
+Why this exists: plain Markdown files alone cannot stop an agent with direct disk write access from editing `permissions:` or forging a `--author` header. Keeping `allowed_signers` outside the repository (the command refuses an in-repo file unless `--allow-in-repo-signers` is explicitly passed) and signing human grant commits (`git commit -S`) closes that gap at level 0.
+
 ## Example cycle
 
 ```bash
