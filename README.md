@@ -4,9 +4,11 @@
 
 A portable contract for two things AI vendors keep locked inside their own chats: **governed memory** (what you decide and how you work, readable by any assistant without turning into noise) and **verified multi-agent work** (one card per task, a planner, isolated workers, an independent verifier and a human who grants). Plain Markdown files first — a vault, a board and a queue only when you need them.
 
-![Cartable as a workbench: a tray of cards, a rack of states, a gantry with three different tool heads on identical sockets, a dial gauge, a key switch and a drawer cabinet](docs/img/bench.svg)
-
-Each part of the bench is one piece of Cartable: see [the picture, part by part](#the-picture-part-by-part).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/img/architecture-light.svg">
+  <img alt="Cartable architecture: interchangeable AI assistants and coding agents on top, the plain-Markdown Cartable contract in the middle (cards with Plan/Build/Verify/Human GO and optional board/queue, alongside a direct standalone vault path), and governed local memory in Obsidian at the bottom." src="docs/img/architecture-light.svg">
+</picture>
 
 > This repository was previously `planka-hermes-kanban`. The earlier material is kept in [`legacy/`](legacy/).
 
@@ -91,19 +93,6 @@ Two more pieces apply at every level:
 
 - [Agent Skill](skill/cartable/SKILL.md): the procedure as a portable skill, for harnesses that load skills.
 - [Instruction guard](docs/instruction-guard.md): in a shared repository, check who changed `AGENTS.md`, `CLAUDE.md` and similar files before your agents obey them.
-
-## The picture, part by part
-
-| On the bench | In Cartable |
-| --- | --- |
-| The lit card on the carriage | **The card**: outcome, scope, acceptance, permissions, receipts. The only thing that moves through the machine. |
-| The tray of index cards | **Level 0, files**: cards as Markdown in your repository. |
-| The rack with seven slots | **Level 1, board**: one slot per state, from draft to done. Where humans look. |
-| The rail and the gantry | **Level 2, queue**: planner, then worker, then verifier, in order, each in its own workspace. |
-| Three different heads on identical sockets | **Any harness**: Claude Code, Codex, Cursor, an open-weight model. Different tools, the same mount: the card. |
-| The dial gauge on its own post | **The verifier**: measures the result against the acceptance, independently of the head that made it. |
-| The key switch | **The human grant**: merge, deploy or publish, one line, bound to an exact commit. |
-| The drawer cabinet | **Level 3, memory**: decisions and project history that outlive cards. |
 
 ## Start in five minutes (level 0)
 
