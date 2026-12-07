@@ -198,6 +198,10 @@ cartable status 0001 done --as orchestrator
 cartable check
 ```
 
+## MCP server
+
+Installing this package also installs `cartable-mcp`, a zero-dependency stdio MCP server exposing the same card, receipt, status, claim, and check operations (`--allow-mutations` required for writes; grants stay human-only on the CLI). See [docs/mcp.md](../docs/mcp.md) for Claude Code, Codex, Cursor, T3 Code, and Hermes configuration.
+
 ## License
 
 MIT.

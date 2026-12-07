@@ -300,6 +300,8 @@ def matching_cards(cartable: Path, card_id: str) -> list[Path]:
     matches: list[Path] = []
     broken: list[str] = []
     for path in sorted(cards.glob("*.md")):
+        if path.name.startswith("_") or not path.is_file():
+            continue
         try:
             doc = load_document(path)
         except CartableError as exc:

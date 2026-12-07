@@ -1,0 +1,991 @@
+#!/usr/bin/env python3
+"""Zero-dependency stdio MCP server for Cartable level-0 cards.
+
+Exposes the Cartable contract over newline-delimited JSON-RPC 2.0 on stdio so
+Claude Code, Codex, Cursor, T3 Code, Hermes, OpenCode, and any other MCP client
+share the same card, receipt, and lint semantics as the ``cartable`` CLI.
+
+Security boundaries enforced in code:
+- Read-only by default; pass ``--allow-mutations`` to enable write tools.
+- ``cartable_grant`` is intentionally omitted: only humans grant permissions.
+- ``role="human"`` is rejected on receipts and status changes over MCP.
+- When ``--root`` is set on startup, per-call ``root`` overrides are refused.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, Callable, TextIO
+
+from cartable_cli import __version__
+from cartable_cli.cards import (
+    DECISIONS_MD,
+    GRANTS,
+    STATE_KEYS,
+    STATE_VALUES,
+    STATES,
+    WHO_MAY_SET,
+    card_id_from_name,
+    filename_title,
+    find_card,
+    iter_card_paths,
+    iter_receipts,
+    load_approvers,
+    load_document,
+    matching_cards,
+    next_id,
+    one_line,
+    owner_name,
+    parse_state_arg,
+    render_receipt,
+    resolve_layout,
+    save_document,
+    set_owner,
+    slugify,
+    template_bytes,
+    today,
+)
+from cartable_cli.check import Finding, check_text, done_problems, duplicate_findings
+from cartable_cli.cli import open_prefix
+from cartable_cli.errors import CartableError
+
+SERVER_NAME = "cartable-mcp"
+SERVER_VERSION = __version__
+
+PROTOCOL_VERSION = "2025-06-18"
+_SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2025-06-18", "2025-03-26", "2024-11-05"})
+
+# Agents never forge human receipts or grants over MCP.
+AGENT_ROLES = ("planner", "worker", "verifier", "orchestrator")
+
+_JSONRPC_PARSE_ERROR = -32700
+_JSONRPC_INVALID_REQUEST = -32600
+_JSONRPC_METHOD_NOT_FOUND = -32601
+_JSONRPC_INVALID_PARAMS = -32602
+
+
+class ToolError(Exception):
+    """Structured tool error surfaced with MCP ``isError: true``."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"error": self.code, "message": self.message}
+        if self.details:
+            payload["details"] = self.details
+        return payload
+
+
+class ServerConfig:
+    """Explicit process-level configuration for the MCP server."""
+
+    def __init__(
+        self,
+        *,
+        root: str | None = None,
+        allow_mutations: bool = False,
+        allowed_roles: frozenset[str] | None = None,
+    ) -> None:
+        self.root = str(Path(root).expanduser().resolve()) if root else None
+        self.allow_mutations = bool(allow_mutations)
+        if allowed_roles is None:
+            self.allowed_roles = frozenset(AGENT_ROLES)
+        else:
+            invalid = sorted(set(allowed_roles) - set(AGENT_ROLES))
+            if invalid:
+                raise ValueError(
+                    f"invalid MCP roles {invalid!r}; allowed: {', '.join(AGENT_ROLES)}"
+                )
+            if not allowed_roles:
+                raise ValueError("allowed_roles cannot be empty")
+            self.allowed_roles = frozenset(allowed_roles)
+
+
+def _rel_path(path: Path, project: Path) -> str:
+    try:
+        return path.resolve().relative_to(project.resolve()).as_posix()
+    except ValueError:
+        return path.resolve().as_posix()
+
+
+def _resolve_root(arguments: dict[str, Any], config: ServerConfig) -> tuple[Path, Path]:
+    arg_root = arguments.get("root")
+    if arg_root is not None:
+        if not isinstance(arg_root, str) or not arg_root.strip():
+            raise ToolError("invalid_input", "'root' must be a non-empty string")
+        if config.root is not None:
+            raise ToolError(
+                "root_pinned",
+                "server is pinned to a fixed --root; per-call 'root' overrides are refused",
+            )
+        explicit: str | None = arg_root.strip()
+    else:
+        explicit = config.root
+    return resolve_layout(explicit)
+
+
+def _require_str(
+    arguments: dict[str, Any],
+    key: str,
+    *,
+    required: bool = True,
+    allow_empty: bool = False,
+) -> str:
+    if key not in arguments or arguments[key] is None:
+        if required:
+            raise ToolError("invalid_input", f"missing required parameter '{key}'")
+        return ""
+    value = arguments[key]
+    if not isinstance(value, str):
+        raise ToolError("invalid_input", f"parameter '{key}' must be a string")
+    if not allow_empty and not value.strip():
+        raise ToolError("invalid_input", f"parameter '{key}' must not be empty")
+    return value
+
+
+def _check_extra_args(arguments: dict[str, Any], allowed: set[str], tool_name: str) -> None:
+    extra = sorted(set(arguments) - allowed)
+    if extra:
+        raise ToolError(
+            "invalid_input",
+            f"{tool_name}: unexpected parameter(s): {', '.join(extra)}",
+            {"unexpected": extra},
+        )
+
+
+def _validate_agent_role(role: str, config: ServerConfig, param: str) -> str:
+    if role == "human":
+        raise ToolError(
+            "forbidden_role",
+            f"{param}='human' is not allowed over MCP; human grants and receipts belong on the CLI or board",
+        )
+    if role not in AGENT_ROLES:
+        raise ToolError(
+            "invalid_input",
+            f"{param} must be one of: {', '.join(AGENT_ROLES)}",
+        )
+    if role not in config.allowed_roles:
+        raise ToolError(
+            "role_not_allowed",
+            f"role '{role}' is not enabled on this server (allowed: {', '.join(sorted(config.allowed_roles))})",
+        )
+    return role
+
+
+def _parse_mcp_state(raw: Any) -> dict[str, str]:
+    if raw is None:
+        return parse_state_arg(None)
+    if isinstance(raw, str):
+        return parse_state_arg(raw)
+    if isinstance(raw, dict):
+        result = {key: "unknown" for key in STATE_KEYS}
+        for key, value in raw.items():
+            if key not in STATE_KEYS:
+                raise ToolError(
+                    "invalid_input",
+                    f"unknown state key {key!r}; valid keys: {', '.join(STATE_KEYS)}",
+                )
+            if not isinstance(value, str) or value not in STATE_VALUES:
+                raise ToolError(
+                    "invalid_input",
+                    f"state {key!r} must be one of: {', '.join(STATE_VALUES)}",
+                )
+            result[key] = value
+        return result
+    raise ToolError(
+        "invalid_input",
+        "'state' must be a comma-separated string or an object mapping state keys to values",
+    )
+
+
+def _owner_receipt(name: str, did: str) -> str:
+    return render_receipt(
+        role="orchestrator",
+        who=name,
+        base="",
+        result="",
+        did=did,
+        checks="",
+        state=parse_state_arg(None),
+        unknown="",
+        limits="",
+        day=today(),
+    )
+
+
+def _handle_list(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root", "status"}, "cartable_list")
+    status_filter = _require_str(arguments, "status", required=False, allow_empty=True).strip()
+    if status_filter and status_filter not in STATES:
+        raise ToolError(
+            "invalid_input",
+            f"status must be one of: {', '.join(STATES)}",
+        )
+    project, cartable = _resolve_root(arguments, config)
+    cards_dir = cartable / "cards"
+    if not cards_dir.is_dir():
+        raise CartableError("no cartable/cards directory; run cartable_init")
+    cards: list[dict[str, str]] = []
+    for path in iter_card_paths(cards_dir):
+        doc = load_document(path)
+        status = str(doc.value("status", default=""))
+        if status_filter and status != status_filter:
+            continue
+        title = doc.value("title", default=None)
+        if not isinstance(title, str) or not title.strip():
+            title = filename_title(path)
+        card_id = doc.value("id", default="")
+        if not isinstance(card_id, str) or not card_id.strip():
+            card_id = card_id_from_name(path.name) or path.stem.split("-", 1)[0]
+        cards.append(
+            {
+                "id": str(card_id),
+                "status": status,
+                "owner": owner_name(doc),
+                "title": one_line(title),
+                "path": _rel_path(path, project),
+            }
+        )
+    return {
+        "root": project.as_posix(),
+        "count": len(cards),
+        "cards": cards,
+    }
+
+
+def _handle_show(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root", "card_id", "include_body"}, "cartable_show")
+    card_id = _require_str(arguments, "card_id")
+    include_body = arguments.get("include_body", False)
+    if not isinstance(include_body, bool):
+        raise ToolError("invalid_input", "'include_body' must be a boolean")
+    project, cartable = _resolve_root(arguments, config)
+    path = find_card(cartable, card_id)
+    doc = load_document(path)
+    title = doc.value("title", default=None)
+    if not isinstance(title, str) or not title.strip():
+        title = filename_title(path)
+    receipts = iter_receipts(doc.text())
+    last_receipt: str | None = None
+    if receipts:
+        last = receipts[-1]
+        body = doc.lines[last.start : last.end]
+        while body and body[-1] == "":
+            body = body[:-1]
+        last_receipt = "\n".join(body)
+    payload: dict[str, Any] = {
+        "id": str(doc.value("id", default="")),
+        "title": one_line(title),
+        "status": str(doc.value("status", default="")),
+        "owner": owner_name(doc),
+        "repo": str(doc.value("repo", default="")),
+        "base": str(doc.value("base", default="")),
+        "memory": str(doc.value("memory", default="")),
+        "permissions": {
+            grant: doc.value(grant, "permissions", default=False) for grant in GRANTS
+        },
+        "path": _rel_path(path, project),
+        "receipt_count": len(receipts),
+        "last_receipt": last_receipt,
+    }
+    if include_body:
+        payload["body"] = doc.text()
+    return payload
+
+
+def _handle_check(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root", "card_id"}, "cartable_check")
+    card_id = _require_str(arguments, "card_id", required=False, allow_empty=True).strip()
+    project, cartable = _resolve_root(arguments, config)
+    cards_dir = cartable / "cards"
+    approvers = load_approvers(cartable)
+    allowed = set(approvers) if approvers is not None else None
+    if not cards_dir.is_dir():
+        raise CartableError("no cartable/cards directory; run cartable_init")
+    scan = iter_card_paths(cards_dir)
+    paths = matching_cards(cartable, card_id) if card_id else scan
+    findings: list[Finding] = []
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            findings.append(Finding(path, 1, f"cannot read {path.name}: {exc}"))
+            continue
+        except UnicodeDecodeError:
+            findings.append(Finding(path, 1, f"{path.name} is not UTF-8"))
+            continue
+        findings.extend(
+            check_text(
+                path,
+                text.replace("\r\n", "\n").replace("\r", "\n"),
+                approvers=allowed,
+            )
+        )
+    selected = {path.resolve() for path in paths}
+    for finding in duplicate_findings(scan):
+        if finding.path.resolve() in selected:
+            findings.append(finding)
+    formatted = [
+        {
+            "path": _rel_path(f.path, project),
+            "line": f.line,
+            "message": f.message,
+        }
+        for f in findings
+    ]
+    return {
+        "ok": len(formatted) == 0,
+        "finding_count": len(formatted),
+        "findings": formatted,
+    }
+
+
+def _handle_init(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root"}, "cartable_init")
+    project, cartable = _resolve_root(arguments, config)
+    cards = cartable / "cards"
+    memory = cartable / "memory"
+    cards.mkdir(parents=True, exist_ok=True)
+    memory.mkdir(parents=True, exist_ok=True)
+    template = cards / "_template.md"
+    decisions = memory / "decisions.md"
+    if template.exists():
+        template_status = "unchanged"
+    else:
+        template.write_bytes(template_bytes())
+        template_status = "created"
+    if decisions.exists():
+        decisions_status = "unchanged"
+    else:
+        decisions.write_text(DECISIONS_MD, encoding="utf-8", newline="\n")
+        decisions_status = "created"
+    return {
+        "root": project.as_posix(),
+        "template": {"path": _rel_path(template, project), "status": template_status},
+        "decisions": {"path": _rel_path(decisions, project), "status": decisions_status},
+    }
+
+
+def _handle_open(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root", "title", "outcome", "prefix"}, "cartable_open")
+    raw_title = _require_str(arguments, "title")
+    raw_outcome = arguments.get("outcome")
+    raw_prefix = arguments.get("prefix")
+    if raw_outcome is not None and not isinstance(raw_outcome, str):
+        raise ToolError("invalid_input", "'outcome' must be a string")
+    if raw_prefix is not None and not isinstance(raw_prefix, str):
+        raise ToolError("invalid_input", "'prefix' must be a string")
+
+    project, cartable = _resolve_root(arguments, config)
+    cards = cartable / "cards"
+    template = cards / "_template.md"
+    if not template.is_file():
+        raise CartableError("missing cartable/cards/_template.md; run cartable_init")
+    title = one_line(raw_title)
+    if not title:
+        raise CartableError("title must contain at least one letter or digit")
+    card_id = next_id(cards, open_prefix(raw_prefix))
+    path = cards / f"{card_id}-{slugify(title)}.md"
+    if path.exists():
+        raise CartableError(f"card file already exists: {path.name}")
+    doc = load_document(template)
+    doc.set_scalar("id", card_id)
+    doc.set_scalar("status", "draft")
+    doc.insert_top_level("title", title, after="id")
+    if raw_outcome is not None:
+        outcome = one_line(raw_outcome)
+        if not outcome:
+            raise CartableError("outcome is empty")
+        doc.set_section("Outcome", outcome)
+    save_document(doc, path)
+    return {
+        "id": card_id,
+        "status": "draft",
+        "title": title,
+        "path": _rel_path(path, project),
+    }
+
+
+def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(
+        arguments,
+        {
+            "root",
+            "card_id",
+            "role",
+            "who",
+            "base",
+            "result",
+            "did",
+            "checks",
+            "state",
+            "unknown",
+            "limits",
+        },
+        "cartable_receipt",
+    )
+    card_id = _require_str(arguments, "card_id")
+    role = _validate_agent_role(_require_str(arguments, "role"), config, "role")
+    who = one_line(_require_str(arguments, "who"))
+    if not who:
+        raise CartableError("who is empty")
+    state = _parse_mcp_state(arguments.get("state"))
+    base = one_line(_require_str(arguments, "base", required=False, allow_empty=True))
+    result = one_line(_require_str(arguments, "result", required=False, allow_empty=True))
+    did = one_line(_require_str(arguments, "did", required=False, allow_empty=True))
+    checks = one_line(_require_str(arguments, "checks", required=False, allow_empty=True))
+    unknown = one_line(_require_str(arguments, "unknown", required=False, allow_empty=True))
+    limits = one_line(_require_str(arguments, "limits", required=False, allow_empty=True))
+
+    project, cartable = _resolve_root(arguments, config)
+    path = find_card(cartable, card_id)
+    doc = load_document(path)
+    block = render_receipt(
+        role=role,
+        who=who,
+        base=base,
+        result=result,
+        did=did,
+        checks=checks,
+        state=state,
+        unknown=unknown,
+        limits=limits,
+        day=today(),
+    )
+    doc.append_to_section("Receipts", block)
+    save_document(doc, path)
+    return {
+        "card_id": str(doc.value("id", default=card_id)),
+        "role": role,
+        "path": _rel_path(path, project),
+        "receipt": block,
+    }
+
+
+def _handle_status(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root", "card_id", "state", "as_role"}, "cartable_status")
+    card_id = _require_str(arguments, "card_id")
+    target = _require_str(arguments, "state")
+    if target not in STATES:
+        raise ToolError("invalid_input", f"state must be one of: {', '.join(STATES)}")
+    role = _validate_agent_role(_require_str(arguments, "as_role"), config, "as_role")
+    allowed = WHO_MAY_SET[target]
+    if role not in allowed:
+        if target == "done":
+            raise CartableError(
+                f"refusing done: only the orchestrator can move a card to done (role was {role})"
+            )
+        raise CartableError(f"role {role} cannot move a card to {target}")
+
+    project, cartable = _resolve_root(arguments, config)
+    path = find_card(cartable, card_id)
+    doc = load_document(path)
+    if target == "done":
+        problems = done_problems(doc.text())
+        if problems:
+            raise CartableError("refusing done: " + "; ".join(problems))
+    doc.set_scalar("status", target)
+    save_document(doc, path)
+    return {
+        "card_id": str(doc.value("id", default=card_id)),
+        "status": target,
+        "path": _rel_path(path, project),
+    }
+
+
+def _handle_claim(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root", "card_id", "owner"}, "cartable_claim")
+    if "orchestrator" not in config.allowed_roles:
+        raise ToolError(
+            "role_not_allowed",
+            "claiming a card requires the 'orchestrator' role to be enabled on this server",
+        )
+    card_id = _require_str(arguments, "card_id")
+    name = one_line(_require_str(arguments, "owner"))
+    if not name:
+        raise CartableError("owner is empty")
+    project, cartable = _resolve_root(arguments, config)
+    path = find_card(cartable, card_id)
+    doc = load_document(path)
+    raw_status = doc.value("status", default="")
+    status = raw_status.strip() if isinstance(raw_status, str) else ""
+    if status == "draft":
+        raise CartableError("refusing claim: a draft card cannot be claimed")
+    if status == "done":
+        raise CartableError("refusing claim: a done card cannot be claimed")
+    if status not in STATES:
+        raise CartableError(f"refusing claim: status {status!r} cannot be claimed")
+    current = owner_name(doc)
+    if current and current != name:
+        raise CartableError(f"refusing claim: card is owned by {current}")
+    if current == name and status != "ready":
+        return {
+            "card_id": str(doc.value("id", default=card_id)),
+            "owner": name,
+            "status": status,
+            "changed": False,
+            "path": _rel_path(path, project),
+        }
+    set_owner(doc, name)
+    new_status = "in_progress" if status == "ready" else status
+    if status == "ready":
+        doc.set_scalar("status", "in_progress")
+    doc.append_to_section("Receipts", _owner_receipt(name, f"claimed by {name}"))
+    save_document(doc, path)
+    return {
+        "card_id": str(doc.value("id", default=card_id)),
+        "owner": name,
+        "status": new_status,
+        "changed": True,
+        "path": _rel_path(path, project),
+    }
+
+
+def _handle_release(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root", "card_id", "owner"}, "cartable_release")
+    if "orchestrator" not in config.allowed_roles:
+        raise ToolError(
+            "role_not_allowed",
+            "releasing a card requires the 'orchestrator' role to be enabled on this server",
+        )
+    card_id = _require_str(arguments, "card_id")
+    name = one_line(_require_str(arguments, "owner"))
+    if not name:
+        raise CartableError("owner is empty")
+    project, cartable = _resolve_root(arguments, config)
+    path = find_card(cartable, card_id)
+    doc = load_document(path)
+    current = owner_name(doc)
+    if not current:
+        raise CartableError("refusing release: card has no owner")
+    if current != name:
+        raise CartableError(f"refusing release: card is owned by {current}")
+    set_owner(doc, "")
+    doc.append_to_section("Receipts", _owner_receipt(name, f"released by {name}"))
+    save_document(doc, path)
+    raw_status = doc.value("status", default="")
+    status = raw_status.strip() if isinstance(raw_status, str) else ""
+    return {
+        "card_id": str(doc.value("id", default=card_id)),
+        "owner": "",
+        "status": status,
+        "path": _rel_path(path, project),
+    }
+
+
+_ROOT_PROP = {
+    "type": "string",
+    "description": "Project root containing cartable/ (omitted when the server is pinned with --root).",
+}
+
+_TOOL_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "cartable_list",
+        "description": "List Cartable cards with id, status, owner, title, and path.",
+        "read_only": True,
+        "idempotent": True,
+        "handler": _handle_list,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": list(STATES)},
+                "root": _ROOT_PROP,
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_show",
+        "description": "Read a Cartable card's frontmatter, permissions, and last receipt (optionally full Markdown body).",
+        "read_only": True,
+        "idempotent": True,
+        "handler": _handle_show,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "description": "Card id such as 0001 or a-0001."},
+                "include_body": {
+                    "type": "boolean",
+                    "description": "Include the full card Markdown (Outcome, Scope, Acceptance, Receipts).",
+                },
+                "root": _ROOT_PROP,
+            },
+            "required": ["card_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_check",
+        "description": "Lint one Cartable card or all cards against the contract (status, duplicates, verifier-after-worker, memory, approvers).",
+        "read_only": True,
+        "idempotent": True,
+        "handler": _handle_check,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "description": "Optional single card id to lint."},
+                "root": _ROOT_PROP,
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_init",
+        "description": "Create cartable/cards/_template.md and cartable/memory/decisions.md if missing (requires --allow-mutations).",
+        "read_only": False,
+        "idempotent": True,
+        "handler": _handle_init,
+        "inputSchema": {
+            "type": "object",
+            "properties": {"root": _ROOT_PROP},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_open",
+        "description": "Open a new draft card from the template (requires --allow-mutations).",
+        "read_only": False,
+        "idempotent": False,
+        "handler": _handle_open,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Short card title."},
+                "outcome": {"type": "string", "description": "Observable result written into Outcome."},
+                "prefix": {
+                    "type": "string",
+                    "description": "Optional personal prefix matching [a-z][a-z0-9]{0,7}.",
+                },
+                "root": _ROOT_PROP,
+            },
+            "required": ["title"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_receipt",
+        "description": "Append a contract section-5 receipt for planner, worker, verifier, or orchestrator (requires --allow-mutations; human role refused).",
+        "read_only": False,
+        "idempotent": False,
+        "handler": _handle_receipt,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string"},
+                "role": {"type": "string", "enum": list(AGENT_ROLES)},
+                "who": {"type": "string", "description": "Observed harness and model."},
+                "base": {"type": "string"},
+                "result": {"type": "string"},
+                "did": {"type": "string"},
+                "checks": {"type": "string"},
+                "state": {
+                    "description": "Comma-separated string or object of implemented/verified/published/deployed -> yes|no|failed|unknown|n/a.",
+                    "oneOf": [
+                        {"type": "string"},
+                        {
+                            "type": "object",
+                            "properties": {
+                                k: {"type": "string", "enum": list(STATE_VALUES)}
+                                for k in STATE_KEYS
+                            },
+                            "additionalProperties": False,
+                        },
+                    ],
+                },
+                "unknown": {"type": "string"},
+                "limits": {"type": "string"},
+                "root": _ROOT_PROP,
+            },
+            "required": ["card_id", "role", "who"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_status",
+        "description": "Move a card to a contract state as an agent role (requires --allow-mutations; enforces done verifier and memory gates).",
+        "read_only": False,
+        "idempotent": False,
+        "handler": _handle_status,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string"},
+                "state": {"type": "string", "enum": list(STATES)},
+                "as_role": {"type": "string", "enum": list(AGENT_ROLES)},
+                "root": _ROOT_PROP,
+            },
+            "required": ["card_id", "state", "as_role"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_claim",
+        "description": "Claim ownership of a card and move ready to in_progress (requires --allow-mutations).",
+        "read_only": False,
+        "idempotent": False,
+        "handler": _handle_claim,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string"},
+                "owner": {"type": "string"},
+                "root": _ROOT_PROP,
+            },
+            "required": ["card_id", "owner"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_release",
+        "description": "Release ownership of a card held by owner (requires --allow-mutations).",
+        "read_only": False,
+        "idempotent": False,
+        "handler": _handle_release,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string"},
+                "owner": {"type": "string"},
+                "root": _ROOT_PROP,
+            },
+            "required": ["card_id", "owner"],
+            "additionalProperties": False,
+        },
+    },
+)
+
+TOOLS_BY_NAME: dict[str, dict[str, Any]] = {spec["name"]: spec for spec in _TOOL_SPECS}
+
+
+def list_tools() -> list[dict[str, Any]]:
+    """Return MCP tool definitions with safety annotations."""
+    return [
+        {
+            "name": spec["name"],
+            "description": spec["description"],
+            "inputSchema": spec["inputSchema"],
+            "annotations": {
+                "readOnlyHint": spec["read_only"],
+                "destructiveHint": False,
+                "idempotentHint": spec["idempotent"],
+                "openWorldHint": False,
+            },
+        }
+        for spec in _TOOL_SPECS
+    ]
+
+
+def run_tool(
+    name: str,
+    arguments: dict[str, Any],
+    config: ServerConfig | None = None,
+) -> dict[str, Any]:
+    """Validate permissions and run one tool, returning a JSON-serialisable dict."""
+    cfg = config if config is not None else ServerConfig()
+    spec = TOOLS_BY_NAME.get(name)
+    if spec is None:
+        raise ToolError("unknown_tool", f"unknown tool: {name}")
+    if not spec["read_only"] and not cfg.allow_mutations:
+        raise ToolError(
+            "mutation_disabled",
+            f"tool '{name}' mutates cards and the server is read-only; start with --allow-mutations",
+        )
+    handler: Callable[[dict[str, Any], ServerConfig], dict[str, Any]] = spec["handler"]
+    try:
+        return handler(arguments, cfg)
+    except CartableError as exc:
+        raise ToolError("cartable_error", str(exc)) from exc
+
+
+def _response(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _error(req_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+def _tool_error_result(err: ToolError) -> dict[str, Any]:
+    payload = err.to_payload()
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+        "structuredContent": payload,
+        "isError": True,
+    }
+
+
+def _handle_initialize(params: dict[str, Any]) -> dict[str, Any]:
+    client_version = params.get("protocolVersion")
+    if isinstance(client_version, str) and client_version in _SUPPORTED_PROTOCOL_VERSIONS:
+        version = client_version
+    else:
+        version = PROTOCOL_VERSION
+    return {
+        "protocolVersion": version,
+        "capabilities": {"tools": {"listChanged": False}},
+        "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+    }
+
+
+def _handle_tools_call(params: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    name = params.get("name")
+    arguments = params.get("arguments")
+    if arguments is None:
+        arguments = {}
+    if not isinstance(name, str) or not name:
+        raise ToolError("invalid_input", "tools/call requires a tool 'name'")
+    if not isinstance(arguments, dict):
+        raise ToolError("invalid_input", f"{name}: 'arguments' must be an object")
+    payload = run_tool(name, arguments, config)
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+        "structuredContent": payload,
+        "isError": False,
+    }
+
+
+def handle_message(
+    message: dict[str, Any], config: ServerConfig | None = None
+) -> dict[str, Any] | None:
+    """Handle one decoded JSON-RPC message; return a response or None for notifications."""
+    cfg = config if config is not None else ServerConfig()
+    req_id = message.get("id")
+    method = message.get("method")
+    params = message.get("params")
+    if params is None:
+        params = {}
+    is_notification = "id" not in message
+
+    if not isinstance(method, str):
+        if is_notification:
+            return None
+        return _error(req_id, _JSONRPC_INVALID_REQUEST, "missing method")
+    if not isinstance(params, dict):
+        if is_notification:
+            return None
+        return _error(req_id, _JSONRPC_INVALID_PARAMS, "params must be an object")
+
+    if method.startswith("notifications/"):
+        return None
+    if method == "initialize":
+        return _response(req_id, _handle_initialize(params))
+    if method == "ping":
+        return _response(req_id, {})
+    if method == "tools/list":
+        return _response(req_id, {"tools": list_tools()})
+    if method == "tools/call":
+        try:
+            return _response(req_id, _handle_tools_call(params, cfg))
+        except ToolError as err:
+            return _response(req_id, _tool_error_result(err))
+    if is_notification:
+        return None
+    return _error(req_id, _JSONRPC_METHOD_NOT_FOUND, f"unknown method: {method}")
+
+
+def serve(
+    *,
+    stdin: TextIO = sys.stdin,
+    stdout: TextIO = sys.stdout,
+    config: ServerConfig | None = None,
+) -> int:
+    """Run the newline-delimited JSON-RPC loop until EOF."""
+    cfg = config if config is not None else ServerConfig()
+    for raw_line in stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as exc:
+            stdout.write(
+                json.dumps(
+                    _error(None, _JSONRPC_PARSE_ERROR, f"invalid JSON: {exc}"),
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+            stdout.flush()
+            continue
+        if not isinstance(message, dict):
+            stdout.write(
+                json.dumps(
+                    _error(None, _JSONRPC_INVALID_REQUEST, "request must be an object"),
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+            stdout.flush()
+            continue
+        reply = handle_message(message, cfg)
+        if reply is not None:
+            stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
+            stdout.flush()
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=SERVER_NAME,
+        description=(
+            "Stdio MCP server for Cartable level-0 cards "
+            f"({SERVER_NAME} {SERVER_VERSION}). Read-only by default."
+        ),
+    )
+    parser.add_argument(
+        "--root",
+        default=None,
+        help="Pin the server to one project root (or cartable/ directory). Refuses per-call root overrides.",
+    )
+    parser.add_argument(
+        "--allow-mutations",
+        action="store_true",
+        help="Enable write tools (init, open, receipt, status, claim, release). Grants stay human-only.",
+    )
+    parser.add_argument(
+        "--allowed-roles",
+        default=None,
+        help=f"Comma-separated agent roles permitted for receipts and status (subset of: {', '.join(AGENT_ROLES)}).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    allowed_roles: frozenset[str] | None = None
+    if args.allowed_roles is not None:
+        parsed = frozenset(
+            item.strip() for item in args.allowed_roles.split(",") if item.strip()
+        )
+        try:
+            config = ServerConfig(
+                root=args.root,
+                allow_mutations=args.allow_mutations,
+                allowed_roles=parsed,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+    else:
+        config = ServerConfig(
+            root=args.root,
+            allow_mutations=args.allow_mutations,
+            allowed_roles=allowed_roles,
+        )
+    return serve(config=config)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
