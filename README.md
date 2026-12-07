@@ -154,7 +154,7 @@ You don't need a server to start, and the levels are not a staircase you must cl
 | Level | Adds | What we use | Swap for |
 | --- | --- | --- | --- |
 | 0. Files | Cards, receipts and verifiable grants in the repository | Markdown in [`cartable/`](cartable/) + [`cartable-mcp`](docs/mcp.md) | Any folder versioned with the code |
-| 1. Board | A shared view for humans | Vikunja (self-hosted) or GitHub Projects | Any board with an API |
+| 1. Board | A shared view for humans | Vikunja (self-hosted) or [GitHub Projects](docs/github-projects.md) | Any board with an API |
 | 2. Queue | Execution order, dependencies, isolated workers | The Kanban of [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Any task queue agents can claim from |
 | 3. Memory | Governed Second Brain, project decisions and history | Obsidian, through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp) | Any local Markdown or notes system with governed writes |
 

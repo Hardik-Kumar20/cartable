@@ -107,7 +107,7 @@ Every role that acts posts its own issue comment using the [receipt format](cont
 - Limits and follow-ups: <…>
 ```
 
-A worker's completion receipt does not move the card to `Done`. A verifier must independently check the produced artifacts against the acceptance criteria and post a later verification receipt. Only the orchestrator moves the Project item to `Done`, after the verifier passes and the promised delivery (including any explicitly required merge, deployment, or publication) has happened. A change after verification requires another verification receipt.
+A worker's completion receipt does not move the card to `Done`. A verifier must independently check the produced artifacts against the acceptance criteria and post a later verification receipt. Only the orchestrator moves the Project item to `Done`, after the verifier passes and the promised delivery (including any explicitly required merge, deployment, or publication) has happened. When closing the card, also record `memory: "written: <link>"` for a significant result, or `memory: "not needed: <reason>"` otherwise, as required by [contract section 6](contract.md#6-long-term-memory). A change after verification requires another verification receipt.
 
 ## Verify the setup with two agents
 
