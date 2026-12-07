@@ -1,37 +1,38 @@
-# Level 3 in practice: Obsidian as governed, portable memory
+# Level 3 in practice: Obsidian as your Second Brain and governed memory
 
-A local Markdown vault — Obsidian, or any plain folder of `.md` files — carries what should outlive a single chat or a single AI tool: who you are, how you work, what each project decided, why, and what comes next.
+A local Markdown vault — Obsidian, or any plain folder of `.md` files — is first a real **human Second Brain**: what you read, capture, learn, connect and refine over time, alongside your working methods and project history. Because it lives as plain files on disk, every AI tool you use can read from it too, without locking your thinking inside any vendor's app.
 
-You do **not** need code repositories, a board (level 1) or a worker queue (level 2) to use this layer. Anyone juggling several AI assistants can start here on its own; builders then connect it to their repositories and cards so durable decisions survive months later without turning the vault into a noisy copy of the board.
+You do **not** need code repositories, a board (level 1) or a worker queue (level 2) to use this layer. Anyone juggling several AI assistants can start here on its own; builders then connect it to their repositories and cards so durable decisions graduate cleanly into the vault without turning their Second Brain into a noisy task log.
 
-## Why governed Markdown instead of auto-memory
+## Why a Markdown Second Brain instead of auto-memory
 
-Built-in "memory" features inside AI apps fail in three predictable ways:
+Built-in "memory" features and auto-filling AI second brains fail in three predictable ways:
 
 1. **Vendor lock-in.** None of the major providers wants your context to move cleanly to a competitor. Switch assistants next month and you start from zero again.
-2. **Context mush.** Assistants that infer a profile automatically from unread emails, calendars or raw chat history produce brittle caricatures and blend unrelated projects into one unstructured blob.
+2. **Context mush.** Black-box memory that extracts facts automatically from unread emails, calendars or raw chat logs produces brittle caricatures, mixes unrelated projects together, and builds an opaque graph you cannot easily read or curate.
 3. **Memory poisoning.** When an assistant is allowed to enrich its own memory automatically while reading untrusted external data (emails, web pages, public issues, shared documents), hostile content can plant persistent false memories or instructions that hijack later sessions.
 
-Plain local Markdown with governed writes fixes all three: **you own the files, any model can read them, projects stay cleanly separated, and nothing enters long-term memory silently.**
+A plain-Markdown Second Brain with governed writes fixes all three: **you read and curate the files yourself, any model can draw on your real knowledge, projects stay cleanly separated, and nothing enters long-term memory silently.**
 
-## Keeping memory clean: three layers
+## Keeping your Second Brain clean: three layers
 
-The easiest way to avoid turning a vault into mush is to keep three scopes strictly apart:
+The reason most AI-connected vaults decay into clutter is mixing slow human knowledge with fast agent execution. Keep three scopes strictly apart:
 
 | Layer | What lives here | Changes | Never put here |
 | --- | --- | --- | --- |
-| Personal vault (cross-project) | Your role, working rules, writing or review preferences, reusable methods, index of active projects | Slowly, when your habits or priorities actually change | Raw chat dumps, auto-scraped inbox profiles, secrets |
-| Project memory (vault project note, or `cartable/memory/decisions.md`) | Project intent, dated decisions and their reason, lasting risks, next action | When something durable changes | Step-by-step task logs, copies of live cards |
-| Execution state (cards / board) | Outcome, scope, acceptance, permissions, receipts | Many times a day | Long-term prose, credentials |
+| Second Brain & personal vault (cross-project) | Your notes, readings, clippings, syntheses, ideas, working profile, reusable methods and active project index | Curated by you (or with explicit approval) as you learn and refine | Raw chat dumps, auto-scraped inbox profiles, secrets |
+| Project memory (vault project note, or `cartable/memory/decisions.md`) | Project intent, dated decisions and their reason, lasting risks, next action | Only when something durable changes | Step-by-step task logs, copies of live cards |
+| Execution state (cards / board) | Outcome, scope, acceptance, permissions, receipts | Many times a day | Long-term knowledge notes, credentials |
 
-If you find yourself copying task status or full transcripts into a note, stop: link to the card instead, or write a three-line decision.
+If you find yourself copying task status or full chat transcripts into your Second Brain, stop: keep the execution state on a card and write only the durable decision or synthesis into the vault.
 
 ## Starting with the vault alone (no code, no board)
 
-If you don't write code — or simply want every assistant (Claude, ChatGPT, Codex, Cursor, a local model) to share the same clean context without re-explaining yourself — a minimal folder is enough:
+If you don't write code — or simply want every assistant (Claude, ChatGPT, Codex, Cursor, a local model) to share your Second Brain without re-explaining yourself — a minimal folder structure is enough:
 
 ```text
 vault/
+  knowledge/            ← your Second Brain: readings, clippings, research, notes & links
   profile.md            ← short working context: role, style, constraints
   methods/              ← reusable checklists, templates, writing or analysis rules
   projects/
@@ -39,12 +40,12 @@ vault/
     project-b.md
 ```
 
-Four habits keep it light and accurate:
+Four habits keep it light, human-readable and accurate:
 
-1. **Read freely, scope narrowly.** Give your assistant read access to the vault (local folder or read-only MCP), and point each session at `profile.md` plus the one `projects/<name>.md` that matters — not the whole vault at once, so projects don't bleed into each other.
-2. **Write rarely, never silently.** At the end of a useful session, ask the assistant for a short closing recap (`done / decisions / risks / next action`). Review it before saving it — or require an explicit write gate.
-3. **Never connect untrusted intake to unattended memory writes.** An assistant reading emails, web pages or third-party messages may summarise them for you, never silently commit them into your profile or project notes.
-4. **Switch models at will.** When a new tool ships, point it at the same folder. Your context, methods and project history come with you on the first prompt.
+1. **Read freely, scope narrowly.** Give your assistant read access to the vault (local folder or read-only MCP), and point each session at the relevant notes or `projects/<name>.md` plus `profile.md` — not the whole vault at once, so projects don't bleed into each other.
+2. **Turn sessions into durable notes, never raw dumps.** At the end of a useful session, ask the assistant to propose either a clean note/synthesis for `knowledge/` or a short project recap (`done / decisions / risks / next action`). Review it before saving it — or require an explicit write gate.
+3. **Never connect untrusted intake to unattended memory writes.** An assistant reading emails, web pages or third-party messages may summarise them for you, never silently commit them into your Second Brain or project notes.
+4. **Switch models at will.** When a new tool ships, point it at the same vault. Your knowledge, methods and project history come with you on the first prompt.
 
 ## For builders: connecting repositories and cards
 

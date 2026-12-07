@@ -89,9 +89,9 @@ In practice: [docs/hermes.md](hermes.md).
 
 **Move up when:** decisions and lessons start getting lost between cards, or a new agent keeps asking questions that were already settled months ago.
 
-## Level 3 — Memory
+## Level 3 — Memory (Second Brain)
 
-**Adds:** portable, governed memory that outlives sessions and cards — your working context, reusable methods, project decisions, architecture and direction, usable by any assistant without vendor lock-in.
+**Adds:** a human-first Second Brain and governed portable memory that outlive sessions and cards — your notes, readings, working context, reusable methods, project decisions and direction, usable by any assistant without vendor lock-in.
 
 **What we use:** an Obsidian vault, written through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp). Its writes follow a `plan → apply → status` lifecycle and fail closed when the result cannot be reconciled, which is what you want when an agent edits the notes you rely on. [Kairélys](https://github.com/optimikelabs/kairelys) can hold tasks inside the vault for those who want levels 1 and 2 there too.
 

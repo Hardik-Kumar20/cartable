@@ -2,7 +2,7 @@
 
 **What your agents carry from one session to the next, whatever the harness.**
 
-A portable contract for two things AI vendors keep locked inside their own chats: **governed memory** (what you decide and how you work, readable by any assistant without turning into noise) and **verified multi-agent work** (one card per task, a planner, isolated workers, an independent verifier and a human who grants). Plain Markdown files first — a vault, a board and a queue only when you need them.
+A portable contract for two things AI vendors keep locked inside their own chats: **a governed Second Brain & memory** (your knowledge, methods and project decisions in plain Markdown, readable by any assistant without turning into noise) and **verified multi-agent work** (one card per task, a planner, isolated workers, an independent verifier and a human who grants). Plain Markdown files first — a vault, a board and a queue only when you need them.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/architecture-dark.svg">
@@ -26,16 +26,22 @@ Cartable is the layer that sits outside the harness and fixes those five things.
 
 The test is simple: stop an agent halfway through a task and give the task to a different harness. If the new one can resume from what is written down, without the old conversation, you have a cartable. If it can't, the state of your project lives in a chat window. The longer argument is in [MANIFESTO.md](MANIFESTO.md).
 
-### Why governed Markdown instead of auto-memory
+### Why a governed Markdown Second Brain instead of auto-memory
 
-No AI vendor wants to be interchangeable, so built-in memory locks you in. Worse, a memory that enriches itself silently from unread emails, web pages or raw chats creates two problems at once: **context mush** (wrong assumptions and unrelated projects mixed together) and **memory poisoning** (untrusted external content planting persistent instructions into future sessions).
+No AI vendor wants to be interchangeable, so built-in memory locks you in. Worse, an assistant that enriches its own black-box memory from unread emails, web pages or raw chats creates two problems at once: **context mush** (caricatured profiles and unrelated projects mixed together) and **memory poisoning** (untrusted external content planting persistent instructions into future sessions).
 
-Cartable separates three layers cleanly — personal vault, per-project decisions, and short-term task cards — and gates writes: agents read freely, write rarely, and never silently rewrite your memory from untrusted inputs.
+A local Markdown vault (such as Obsidian) works first as a real **human Second Brain** — your notes, readings, research, methods and project history, inspectable and linked by you — that any AI tool can read on demand. Cartable keeps three layers strictly separate so heavy AI usage never floods your Second Brain:
+
+1. **Second Brain & personal vault** (knowledge, readings, methods, working rules) — curated, human-first, slow-moving.
+2. **Per-project memory** (one note per project or `decisions.md`) — intent, dated decisions with their reason, risks and next action.
+3. **Live execution cards** (`cartable/cards/*.md`) — short-lived work moving across tools and agents, never dumped wholesale into your vault.
+
+Agents read freely, write rarely, and never silently rewrite your Second Brain from untrusted inputs.
 
 ### Two ways in
 
-- **Anyone using multiple assistants (no code required):** start directly with a local Markdown vault (such as Obsidian) and governed read/write rules — see [docs/obsidian.md](docs/obsidian.md). No git workflow, no board, no worker queue.
-- **Builders running coding agents:** start with cards in your repository ([level 0](#start-in-five-minutes-level-0)), connect your vault so durable decisions outlive each repo, and add a board or queue only when you run agents in parallel.
+- **Anyone using multiple assistants (no code required):** start directly with your Obsidian / local Markdown Second Brain and governed read/write rules — see [docs/obsidian.md](docs/obsidian.md). No git workflow, no board, no worker queue.
+- **Builders running coding agents:** start with cards in your repository ([level 0](#start-in-five-minutes-level-0)), connect your vault so durable decisions graduate into your Second Brain without task noise, and add a board or queue only when you run agents in parallel.
 
 ## Twenty weeks of real work
 

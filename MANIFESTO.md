@@ -32,13 +32,13 @@ A model stops when it believes it has finished. That is a fact about the model, 
 
 The human in the loop should not have to read three thousand lines of agent output to know where things stand. They need to see what is blocked, what waits for them, what was proved, and what was decided. That view has to stay the same no matter which agent did the work.
 
-## 7. Memory belongs outside the model — and must be governed
+## 7. Your Second Brain belongs outside the model — and must be governed
 
 No AI vendor wants its users to be interchangeable. Built-in memory features are designed to keep your context inside one app, so switching tools means explaining who you are and how you work all over again.
 
-Letting an assistant silently build its own memory from unread emails, web pages or raw chats is no better. It turns your context into mush — mixing guesses, noise and unrelated projects — and turns untrusted external content into a persistent prompt-injection surface.
+Letting an assistant silently build its own black-box memory from unread emails, web pages or raw chats is no better. It turns your context into mush — mixing caricatured guesses, noise and unrelated projects — and turns untrusted external content into a persistent prompt-injection surface.
 
-Keep memory in plain Markdown files you own, split cleanly into three layers: personal context and methods in a vault, dated decisions per project, and short-term execution state on cards. Agents read freely and write rarely, only through human approval or a governed write gate that fails closed.
+Keep your memory in a plain Markdown Second Brain you actually own and read (such as Obsidian), split cleanly into three layers: your curated knowledge, readings, methods and working context in the vault; dated decisions and their reasons per project; and short-term execution state on cards. Agents read freely and write rarely, only through human approval or a governed write gate that fails closed.
 
 ## What this repository offers
 
