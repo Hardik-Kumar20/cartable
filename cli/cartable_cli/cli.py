@@ -42,6 +42,7 @@ from cartable_cli.cards import (
 )
 from cartable_cli.check import Finding, check_text, done_problems, duplicate_findings
 from cartable_cli.errors import CartableError
+from cartable_cli.grants_guard import verify_grants
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -168,6 +169,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check.add_argument("card_id", nargs="?", help="one card; default is every card")
     check.set_defaults(func=cmd_check)
+
+    vgrants = sub.add_parser(
+        "verify-grants",
+        parents=[common],
+        help="verify cryptographic git signatures on commits that add grants or human receipts",
+    )
+    vgrants.add_argument("card_id", nargs="?", help="one card; default is every card")
+    vgrants.add_argument(
+        "--base",
+        default=None,
+        help="only inspect commits in <base>..HEAD (plus working tree)",
+    )
+    vgrants.add_argument(
+        "--allowed-signers",
+        default=None,
+        help="SSH allowed_signers file kept outside the repository (uses GPG keyring if omitted)",
+    )
+    vgrants.add_argument(
+        "--allow-in-repo-signers",
+        action="store_true",
+        help="allow --allowed-signers inside the repo (unsafe if agents can edit it)",
+    )
+    vgrants.set_defaults(func=cmd_verify_grants)
     return parser
 
 
@@ -438,6 +462,24 @@ def cmd_check(args: argparse.Namespace) -> int:
     for finding in findings:
         print(finding.format(project))
     return 1 if findings else 0
+
+
+def cmd_verify_grants(args: argparse.Namespace) -> int:
+    report = verify_grants(
+        root=args.root,
+        card_id=args.card_id,
+        base=args.base,
+        allowed_signers=args.allowed_signers,
+        allow_in_repo_signers=args.allow_in_repo_signers,
+    )
+    for event in report.verified:
+        print(
+            f"ok   {event.path} ({event.commit}) signer={event.signer}: "
+            + ", ".join(event.changes)
+        )
+    for violation in report.violations:
+        print(f"FAIL {violation.format()}", file=sys.stderr)
+    return 0 if report.ok else 1
 
 
 def open_prefix(explicit: str | None) -> str | None:

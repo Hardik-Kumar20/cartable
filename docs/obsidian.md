@@ -30,7 +30,7 @@ If you find yourself copying task status or full chat transcripts into your Seco
 
 Cartable does not ship a full PKM methodology — designing a good note system takes craft, and most people waste weeks tweaking plugins and tags instead of taking notes. You have two good ways to start:
 
-- **Want a ready-made, battle-tested Obsidian PKM vault?** Look at **[Margelle](https://margelle.net/)** (by the creator of Optimike Obsidian MCP — a complete plain-Markdown vault and guided method built on the same principle: *change your AI without touching your notes, and approve before it writes*; in French) and the free Obsidian + AI guides on **[Optimike](https://www.optimike.net/)**.
+- **Want a ready-made Obsidian PKM setup instead of designing one yourself?** Two external French resources from the same creator as Optimike Obsidian MCP follow the same plain-Markdown, approve-before-writing principle: **[Optimike](https://www.optimike.net/)** (free Obsidian + AI guides, in French) and **[Margelle](https://margelle.net/)** (a commercial French PKM vault and guided course — completely optional and unaffiliated with Cartable's MIT core).
 - **Want to roll a minimal vault yourself in five minutes?** Keep it deliberately small — four folders/files are enough to share a clean Second Brain across Claude, ChatGPT, Codex, Cursor or a local model without over-engineering:
 
 ```text
