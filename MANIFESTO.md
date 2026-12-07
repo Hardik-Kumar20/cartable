@@ -34,11 +34,11 @@ The human in the loop should not have to read three thousand lines of agent outp
 
 ## 7. Your Second Brain belongs outside the model — and must be governed
 
-No AI vendor wants its users to be interchangeable. Built-in memory features are designed to keep your context inside one app, so switching tools means explaining who you are and how you work all over again.
+No AI vendor wants its users to be interchangeable. Even when platforms talk about "interoperable context", they tend to keep memories, personalisation and live work state trapped inside their own app or cloud — so switching tools still means losing what matters.
 
 Letting an assistant silently build its own black-box memory from unread emails, web pages or raw chats is no better. It turns your context into mush — mixing caricatured guesses, noise and unrelated projects — and turns untrusted external content into a persistent prompt-injection surface.
 
-Keep your memory in a plain Markdown Second Brain you actually own and read (such as Obsidian), split cleanly into three layers: your curated knowledge, readings, methods and working context in the vault; dated decisions and their reasons per project; and short-term execution state on cards. Agents read freely and write rarely, only through human approval or a governed write gate that fails closed.
+Keep your context in open formats and infrastructure you actually control: a plain-Markdown Second Brain (such as Obsidian) split cleanly into three layers — curated knowledge, readings, methods and working context in the vault; dated decisions and their reasons per project; and short-term execution state on cards that travel over plain git for solo builders and teams alike. Agents read freely and write rarely, only through human approval or a governed write gate that fails closed.
 
 ## What this repository offers
 
