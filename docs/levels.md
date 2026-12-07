@@ -1,6 +1,6 @@
 # Levels
 
-Each level adds one capability to the same contract. Move up when you feel the specific pain a level solves, not before. Every tool named here can be replaced by an equivalent one: what matters is the role it plays.
+Each level adds one capability to the same contract. Move up when you feel the specific pain a level solves, not before — and skip levels you don't need. In particular, **Level 3 (Memory)** works on its own if you only want clean, portable, governed memory across assistants without running a multi-agent workflow. Every tool named here can be replaced by an equivalent one: what matters is the role it plays.
 
 ## One card through the four levels
 
@@ -89,25 +89,27 @@ In practice: [docs/hermes.md](hermes.md).
 
 **Move up when:** decisions and lessons start getting lost between cards, or a new agent keeps asking questions that were already settled months ago.
 
-## Level 3 — Memory
+## Level 3 — Memory (Second Brain)
 
-**Adds:** what outlives cards: decisions, project recaps, architecture, direction.
+**Adds:** a human-first Second Brain and governed portable memory that outlive sessions and cards — your notes, readings, working context, reusable methods, project decisions and direction, usable by any assistant without vendor lock-in.
 
 **What we use:** an Obsidian vault, written through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp). Its writes follow a `plan → apply → status` lifecycle and fail closed when the result cannot be reconciled, which is what you want when an agent edits the notes you rely on. [Kairélys](https://github.com/optimikelabs/kairelys) can hold tasks inside the vault for those who want levels 1 and 2 there too.
 
 **Rules:**
 
-- Memory receives decisions and recaps, with a link to the card. It is not a task log.
-- Whether agents may write to memory is a project rule. Many projects keep it for humans: the agent proposes the entry, a human adds it.
+- Memory receives durable context, decisions and recaps, with a link to the card when one exists. It is not a task log and not a raw chat dump.
+- Whether agents may write to memory is a project rule. Many setups keep writes for humans: the agent proposes the entry, a human approves or adds it.
+- Never let an agent auto-write to memory from untrusted inputs (emails, web pages, third-party issues). Agents read often and write rarely, behind a review or fail-closed write gate.
 - When a card closes, either write to memory or record `memory: "not needed: <reason>"` (see the [contract](contract.md#6-long-term-memory)).
 
-In practice: [docs/obsidian.md](obsidian.md).
+In practice: [docs/obsidian.md](obsidian.md) (including how to start with the vault alone, without code, a board or a queue).
 
 ## Choosing
 
 | If your pain is… | Start with |
 | --- | --- |
+| "I want one clean memory across assistants, without lock-in or auto-memory noise." | Level 3 alone (Vault) |
 | "Each new session starts from scratch." | Level 0 |
 | "I don't know where things stand." | Level 1 |
 | "I spend my time relaying between agents." | Level 2 |
-| "We keep re-deciding the same things." | Level 3 |
+| "We keep re-deciding the same things." | Level 0 + Level 3 |

@@ -1,18 +1,59 @@
-# Level 3 in practice: Obsidian as long-term memory
+# Level 3 in practice: Obsidian as your Second Brain and governed memory
 
-The board says what is happening now. The vault says what was decided, why, and what comes next, months later. This page describes how we connect the two without turning the vault into a copy of the board.
+A local Markdown vault — Obsidian, or any plain folder of `.md` files — is first a real **human Second Brain**: what you read, capture, learn, connect and refine over time, alongside your working methods and project history. Because it lives as plain files on disk, every AI tool you use can read from it too, without locking your thinking inside any vendor's app.
 
-## The split
+You do **not** need code repositories, a board (level 1) or a worker queue (level 2) to use this layer. Anyone juggling several AI assistants can start here on its own; builders then connect it to their repositories and cards so durable decisions graduate cleanly into the vault without turning their Second Brain into a noisy task log.
 
-| Lives on the board | Lives in the vault |
-| --- | --- |
-| Cards, states, receipts, permissions | Project intent, decisions, risks, next action |
-| Everything about one unit of work | What several cards add up to |
-| Changes many times a day | Changes when something durable changes |
+## Why a Markdown Second Brain instead of auto-memory
 
-If you find yourself copying task status into a note, stop: link to the card instead.
+Built-in "memory" features and auto-filling AI second brains fail in three predictable ways:
 
-## 1. Bridge each repository to its project note
+1. **Vendor lock-in.** None of the major providers wants your context to move cleanly to a competitor. Switch assistants next month and you start from zero again.
+2. **Context mush.** Black-box memory that extracts facts automatically from unread emails, calendars or raw chat logs produces brittle caricatures, mixes unrelated projects together, and builds an opaque graph you cannot easily read or curate.
+3. **Memory poisoning.** When an assistant is allowed to enrich its own memory automatically while reading untrusted external data (emails, web pages, public issues, shared documents), hostile content can plant persistent false memories or instructions that hijack later sessions.
+
+A plain-Markdown Second Brain with governed writes fixes all three: **you read and curate the files yourself, any model can draw on your real knowledge, projects stay cleanly separated, and nothing enters long-term memory silently.**
+
+## Keeping your Second Brain clean: three layers
+
+The reason most AI-connected vaults decay into clutter is mixing slow human knowledge with fast agent execution. Keep three scopes strictly apart:
+
+| Layer | What lives here | Changes | Never put here |
+| --- | --- | --- | --- |
+| Second Brain & personal vault (cross-project) | Your notes, readings, clippings, syntheses, ideas, working profile, reusable methods and active project index | Curated by you (or with explicit approval) as you learn and refine | Raw chat dumps, auto-scraped inbox profiles, secrets |
+| Project memory (vault project note, or `cartable/memory/decisions.md`) | Project intent, dated decisions and their reason, lasting risks, next action | Only when something durable changes | Step-by-step task logs, copies of live cards |
+| Execution state (cards / board) | Outcome, scope, acceptance, permissions, receipts | Many times a day | Long-term knowledge notes, credentials |
+
+If you find yourself copying task status or full chat transcripts into your Second Brain, stop: keep the execution state on a card and write only the durable decision or synthesis into the vault.
+
+## Starting with the vault alone (no code, no board)
+
+Cartable does not ship a full PKM methodology — designing a good note system takes craft, and most people waste weeks tweaking plugins and tags instead of taking notes. You have two good ways to start:
+
+- **Want a ready-made, battle-tested Obsidian PKM vault?** Look at **[Margelle](https://margelle.net/)** (by the creator of Optimike Obsidian MCP — a complete plain-Markdown vault and guided method built on the same principle: *change your AI without touching your notes, and approve before it writes*; in French) and the free Obsidian + AI guides on **[Optimike](https://www.optimike.net/)**.
+- **Want to roll a minimal vault yourself in five minutes?** Keep it deliberately small — four folders/files are enough to share a clean Second Brain across Claude, ChatGPT, Codex, Cursor or a local model without over-engineering:
+
+```text
+vault/
+  knowledge/            ← your Second Brain: readings, clippings, research, notes & links
+  profile.md            ← short working context: role, style, constraints (1 page max)
+  methods/              ← reusable checklists, templates, writing or analysis rules
+  projects/
+    project-a.md        ← intent, dated decisions + why, risks, next action
+    project-b.md
+```
+
+Five practical rules so you don't waste time or drown the vault:
+
+1. **Start with notes, not plugins.** Plain `.md` files and standard links (`[[note]]`) work in every tool and survive forever. Avoid heavy plugin schemas or tag taxonomies until you actually feel the need.
+2. **Read freely, scope narrowly.** Give your assistant read access to the vault (local folder or read-only MCP), and point each session at the relevant notes or `projects/<name>.md` plus `profile.md` — not the whole vault at once, so projects don't bleed into each other.
+3. **Turn sessions into durable notes, never raw dumps.** At the end of a useful session, ask the assistant to propose either a clean note/synthesis for `knowledge/` or a short project recap (`done / decisions / risks / next action`). Review it before saving it — or require an explicit write gate.
+4. **Never connect untrusted intake to unattended memory writes.** An assistant reading emails, web pages or third-party messages may summarise them for you, never silently commit them into your Second Brain or project notes.
+5. **Switch models at will.** When a new tool ships, point it at the same vault. Your knowledge, methods and project history come with you on the first prompt.
+
+## For builders: connecting repositories and cards
+
+### 1. Bridge each repository to its project note
 
 Code repositories usually live outside the vault, so an agent working in one cannot find the project note by itself. Add a short bridge to the repository's `AGENTS.md`:
 
@@ -38,7 +79,7 @@ If the note is unreachable, continue with local technical work only and say that
 
 One bridge per repository, one project note per project. A small index note listing every bridged repository helps when you have many.
 
-## 2. Close the loop when a card closes
+### 2. Close the loop when a card closes
 
 When an orchestrator closes a card, it asks whether the card is **significant**. A card is significant if it changed at least one of:
 
@@ -79,9 +120,11 @@ The card records `memory: "written: <note>"`. If agents may not write to the vau
 
 **Never** write raw logs, secrets, full conversations or a duplicate of the live board into the vault, and don't add tags, properties or note types to the vault's structure just to represent cards.
 
-## 3. Give agents governed access
+## Governed agent access
 
-Agents need to read the vault often and write to it rarely. We use [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp), which offers both modes:
+Agents need to read the vault often and write to it rarely. Never combine untrusted external ingestion (email, web browsing, public issues) with unattended write access to long-term memory.
+
+We use [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp), which offers both modes:
 
 - **Read-only, without Obsidian running**, on a synchronised copy of the vault. Good for servers and background workers.
 - **Live, with governed writes**, through Obsidian Desktop. Each write goes through `plan → apply → status`, and fails closed when the result cannot be reconciled with the plan.

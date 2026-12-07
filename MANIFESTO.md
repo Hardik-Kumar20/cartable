@@ -1,6 +1,6 @@
 # Every harness needs a cartable
 
-A *cartable* is the bag a French schoolchild carries between home and school. Whatever the classroom or the teacher, the homework, the notebook and the teacher's notes travel in it. It belongs to the pupil, not to the school. That is the idea here: the state of your work belongs to you and your project, not to whichever agent tool you happen to use this month.
+A *cartable* is the bag a French schoolchild carries between home and school. Whatever the classroom or the teacher, the homework, the notebook and the teacher's notes travel in it. It belongs to the pupil, not to the school. That is the idea here: the state of your work and the memory behind it belong to you and your projects, not to whichever agent tool you happen to use this month.
 
 ## 1. The work is longer than the session
 
@@ -32,8 +32,16 @@ A model stops when it believes it has finished. That is a fact about the model, 
 
 The human in the loop should not have to read three thousand lines of agent output to know where things stand. They need to see what is blocked, what waits for them, what was proved, and what was decided. That view has to stay the same no matter which agent did the work.
 
+## 7. Your Second Brain belongs outside the model — and must be governed
+
+No AI vendor wants its users to be interchangeable. Built-in memory features are designed to keep your context inside one app, so switching tools means explaining who you are and how you work all over again.
+
+Letting an assistant silently build its own black-box memory from unread emails, web pages or raw chats is no better. It turns your context into mush — mixing caricatured guesses, noise and unrelated projects — and turns untrusted external content into a persistent prompt-injection surface.
+
+Keep your memory in a plain Markdown Second Brain you actually own and read (such as Obsidian), split cleanly into three layers: your curated knowledge, readings, methods and working context in the vault; dated decisions and their reasons per project; and short-term execution state on cards. Agents read freely and write rarely, only through human approval or a governed write gate that fails closed.
+
 ## What this repository offers
 
-A contract, a minimal file layout that works with nothing but git, the instructions that make any harness follow it, and the stack we use when files are not enough. Take the contract and replace everything else with whatever you prefer.
+A contract, a minimal file layout that works with nothing but plain files and git, a guide for governed local memory in Obsidian, the instructions that make any harness follow the contract, and the stack we use when files are not enough. Take the whole loop or only the vault layer, and replace every tool with whatever you prefer.
 
 While running this setup we moved the human board from Planka to Vikunja and changed models several times. The contract stayed the same.

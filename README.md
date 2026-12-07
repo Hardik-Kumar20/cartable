@@ -2,11 +2,13 @@
 
 **What your agents carry from one session to the next, whatever the harness.**
 
-A simple base for a small multi-agent factory: one card per unit of work, a planner, isolated workers, an independent verifier and a human who grants. Files first, a board, a queue and a vault when you need them.
+A portable contract for two things AI vendors keep locked inside their own chats: **a governed Second Brain & memory** (your knowledge, methods and project decisions in plain Markdown, readable by any assistant without turning into noise) and **verified multi-agent work** (one card per task, a planner, isolated workers, an independent verifier and a human who grants). Plain Markdown files first — a vault, a board and a queue only when you need them.
 
-![Cartable as a workbench: a tray of cards, a rack of states, a gantry with three different tool heads on identical sockets, a dial gauge, a key switch and a drawer cabinet](docs/img/bench.svg)
-
-Each part of the bench is one piece of Cartable: see [the picture, part by part](#the-picture-part-by-part).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/img/architecture-light.svg">
+  <img alt="Cartable architecture: interchangeable AI assistants and coding agents on top, the plain-Markdown Cartable contract in the middle (cards with Plan/Build/Verify/Human GO and optional board/queue, alongside a direct standalone vault path), and governed local memory in Obsidian at the bottom." src="docs/img/architecture-light.svg">
+</picture>
 
 > This repository was previously `planka-hermes-kanban`. The earlier material is kept in [`legacy/`](legacy/).
 
@@ -17,11 +19,29 @@ Claude Code, Codex, Cursor, Devin, an open-weight model in a loop: every agent h
 - the state of the work lives in a conversation that gets compacted, closed or replaced;
 - the agent that wrote the change is often the one asked whether it works;
 - "done" means the model stopped talking, not that someone checked the result;
-- a permission given once is either forgotten or quietly stretched to cover the next action.
+- a permission given once is either forgotten or quietly stretched to cover the next action;
+- personal and project memory stays trapped in one vendor's app, or fills up silently with noisy guesses scraped from unread mail and raw chats.
 
-Cartable is the layer that sits outside the harness and fixes those four things. It is a **contract first**. Tools come second, and every tool is optional.
+Cartable is the layer that sits outside the harness and fixes those five things. It is a **contract first**. Tools come second, and every tool is optional.
 
 The test is simple: stop an agent halfway through a task and give the task to a different harness. If the new one can resume from what is written down, without the old conversation, you have a cartable. If it can't, the state of your project lives in a chat window. The longer argument is in [MANIFESTO.md](MANIFESTO.md).
+
+### Why a governed Markdown Second Brain instead of auto-memory
+
+No AI vendor wants to be interchangeable, so built-in memory locks you in. Worse, an assistant that enriches its own black-box memory from unread emails, web pages or raw chats creates two problems at once: **context mush** (caricatured profiles and unrelated projects mixed together) and **memory poisoning** (untrusted external content planting persistent instructions into future sessions).
+
+A local Markdown vault (such as Obsidian) works first as a real **human Second Brain** — your notes, readings, research, methods and project history, inspectable and linked by you — that any AI tool can read on demand. Cartable keeps three layers strictly separate so heavy AI usage never floods your Second Brain:
+
+1. **Second Brain & personal vault** (knowledge, readings, methods, working rules) — curated, human-first, slow-moving.
+2. **Per-project memory** (one note per project or `decisions.md`) — intent, dated decisions with their reason, risks and next action.
+3. **Live execution cards** (`cartable/cards/*.md`) — short-lived work moving across tools and agents, never dumped wholesale into your vault.
+
+Agents read freely, write rarely, and never silently rewrite your Second Brain from untrusted inputs.
+
+### Two ways in
+
+- **Anyone using multiple assistants (no code required):** start directly with your Obsidian / local Markdown Second Brain and governed read/write rules — see [docs/obsidian.md](docs/obsidian.md). No git workflow, no board, no worker queue.
+- **Builders running coding agents:** start with cards in your repository ([level 0](#start-in-five-minutes-level-0)), connect your vault so durable decisions graduate into your Second Brain without task noise, and add a board or queue only when you run agents in parallel.
 
 ## Twenty weeks of real work
 
@@ -60,38 +80,25 @@ The full specification is in [docs/contract.md](docs/contract.md).
 
 ## Four levels, one contract
 
-You don't need a server to start. Each level adds one capability and can be replaced by an equivalent tool.
+You don't need a server to start, and the levels are not a staircase you must climb in order. Each level adds one capability and can be replaced by an equivalent tool — or used on its own (for example, starting directly at **Level 3** for clean, portable memory across assistants without a board or a worker queue).
 
 | Level | Adds | What we use | Swap for |
 | --- | --- | --- | --- |
 | 0. Files | Cards and receipts in the repository | Markdown in [`cartable/`](cartable/) | Any folder versioned with the code |
 | 1. Board | A shared view for humans | Vikunja (self-hosted) | Any board with an API |
 | 2. Queue | Execution order, dependencies, isolated workers | The Kanban of [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Any task queue agents can claim from |
-| 3. Memory | Decisions and project history that outlive cards | Obsidian, through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp) | Any notes system with governed writes |
+| 3. Memory | Portable context, project decisions and history that outlive chats and cards | Obsidian, through [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp) | Any local Markdown or notes system with governed writes |
 
 Details, costs and when to move up a level: [docs/levels.md](docs/levels.md). How we run each level in practice:
 
 - [Vikunja board](docs/vikunja.md): layout, agent account, grants an agent can match.
 - [Queue with planner and isolated workers](docs/hermes.md), with an [example worker configuration](examples/workers.example.yaml).
-- [Obsidian memory](docs/obsidian.md): bridging repositories to project notes, closing the loop when a card closes, governed agent access.
+- [Obsidian memory](docs/obsidian.md): starting with a portable vault alone (no code or board required), keeping personal context, project decisions and live tasks separate, bridging repositories to project notes, and governing agent writes against noise and memory poisoning.
 
 Two more pieces apply at every level:
 
 - [Agent Skill](skill/cartable/SKILL.md): the procedure as a portable skill, for harnesses that load skills.
 - [Instruction guard](docs/instruction-guard.md): in a shared repository, check who changed `AGENTS.md`, `CLAUDE.md` and similar files before your agents obey them.
-
-## The picture, part by part
-
-| On the bench | In Cartable |
-| --- | --- |
-| The lit card on the carriage | **The card**: outcome, scope, acceptance, permissions, receipts. The only thing that moves through the machine. |
-| The tray of index cards | **Level 0, files**: cards as Markdown in your repository. |
-| The rack with seven slots | **Level 1, board**: one slot per state, from draft to done. Where humans look. |
-| The rail and the gantry | **Level 2, queue**: planner, then worker, then verifier, in order, each in its own workspace. |
-| Three different heads on identical sockets | **Any harness**: Claude Code, Codex, Cursor, an open-weight model. Different tools, the same mount: the card. |
-| The dial gauge on its own post | **The verifier**: measures the result against the acceptance, independently of the head that made it. |
-| The key switch | **The human grant**: merge, deploy or publish, one line, bound to an exact commit. |
-| The drawer cabinet | **Level 3, memory**: decisions and project history that outlive cards. |
 
 ## Start in five minutes (level 0)
 
@@ -143,6 +150,7 @@ The contract and levels 1 to 3 run one person's daily work across several harnes
 
 ## Related projects
 
+- [Margelle](https://margelle.net/): a ready-made Obsidian PKM vault and guided method built on the same portable-notes principle (keep your notes in plain Markdown, switch AI without starting over, approve before writing; in French), alongside free Obsidian + AI guides at [Optimike](https://www.optimike.net/).
 - [Optimike Obsidian MCP](https://github.com/optimikelabs/optimike-obsidian-mcp): governed read and write access to an Obsidian vault, used here for level 3.
 - [Kairélys](https://github.com/optimikelabs/kairelys): task management for humans and agents inside Obsidian. A possible level 1–2 backend for people who want everything in the vault.
 
