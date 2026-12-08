@@ -1,9 +1,18 @@
-"""Cryptographic verification of human permission grants and human receipts.
+"""Cryptographic verification of human permission grants, human receipts, and approvers.
 
 Plain Markdown files in a repository protect against ambiguity and accidental
 scope creep, not against an agent with write access to the working tree. This
 module closes that gap at level 0 by checking that every commit (and working
-tree change) that introduces or alters a granted permission or a human receipt
+tree change) that:
+
+- introduces or alters a granted permission (`permissions.<grant>`),
+- re-introduces a previously revoked grant on a merge commit,
+- appends or restores a `### Receipt — human` block,
+- modifies `## Outcome`, `## Scope`, or (when `deploy` is granted) `## Rollback`
+  while a permission grant is active on the card,
+- modifies `cartable/approvers.md` (when checking the full cartable), or
+- breaks card frontmatter parsing (for example, duplicate YAML keys)
+
 is cryptographically signed by a trusted key (SSH ``allowed_signers`` or GPG).
 """
 
@@ -19,7 +28,9 @@ from cartable_cli.cards import (
     iter_card_paths,
     iter_receipts,
     matching_cards,
+    parse_approvers_text,
     resolve_layout,
+    section_info,
 )
 from cartable_cli.errors import CartableError
 from cartable_cli.frontmatter import Document
@@ -27,10 +38,14 @@ from cartable_cli.frontmatter import Document
 
 @dataclass(frozen=True)
 class CardGrantState:
-    """Observable permission grants and human receipts in one card snapshot."""
+    """Observable permission grants, human receipts, and contract bounds in one card snapshot."""
 
     grants: dict[str, object]
     human_receipts: tuple[str, ...]
+    outcome: str = ""
+    scope: str = ""
+    rollback: str = ""
+    parse_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -80,15 +95,22 @@ def _git_root(project: Path) -> Path:
     return Path(proc.stdout.strip()).resolve()
 
 
+def _section_norm(doc: Document, name: str) -> str:
+    info = section_info(doc, name)
+    if info is None:
+        return ""
+    return info[1].strip()
+
+
 def extract_grant_state(text: str | None) -> CardGrantState:
-    """Parse granted permissions and exact human receipt blocks from card text."""
-    if not text:
+    """Parse granted permissions, human receipt blocks, and protected contract sections."""
+    if text is None:
         return CardGrantState(grants={}, human_receipts=())
     normalised = text.replace("\r\n", "\n").replace("\r", "\n")
     try:
         doc = Document.parse(normalised)
-    except CartableError:
-        return CardGrantState(grants={}, human_receipts=())
+    except CartableError as exc:
+        return CardGrantState(grants={}, human_receipts=(), parse_error=str(exc))
 
     grants: dict[str, object] = {}
     for name in GRANTS:
@@ -105,30 +127,114 @@ def extract_grant_state(text: str | None) -> CardGrantState:
             lines = lines[:-1]
         human_blocks.append("\n".join(lines))
 
-    return CardGrantState(grants=grants, human_receipts=tuple(human_blocks))
+    return CardGrantState(
+        grants=grants,
+        human_receipts=tuple(human_blocks),
+        outcome=_section_norm(doc, "Outcome"),
+        scope=_section_norm(doc, "Scope"),
+        rollback=_section_norm(doc, "Rollback"),
+    )
+
+
+def _merge_bases(repo_root: Path, parent_shas: list[str]) -> list[str]:
+    if len(parent_shas) < 2:
+        return []
+    if len(parent_shas) == 2:
+        proc = _git(repo_root, "merge-base", "--all", parent_shas[0], parent_shas[1], check=False)
+    else:
+        proc = _git(repo_root, "merge-base", "--octopus", *parent_shas, check=False)
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
 def _introduced_changes(
     current: CardGrantState,
     parents: list[CardGrantState],
+    merge_bases: list[CardGrantState] | None = None,
 ) -> list[str]:
-    """Return descriptions of any grant or human receipt not already in a parent."""
+    """Return descriptions of any protected change requiring a human signature."""
+    if current.parse_error is not None:
+        if not parents or not any(p.parse_error == current.parse_error for p in parents):
+            return [f"invalid frontmatter: {current.parse_error}"]
+        return []
+
     changes: list[str] = []
-    parent_list = parents if parents else [CardGrantState(grants={}, human_receipts=())]
+    if len(parents) <= 1:
+        parent = parents[0] if parents else CardGrantState(grants={}, human_receipts=())
+        for name, value in sorted(current.grants.items()):
+            if parent.grants.get(name) != value:
+                changes.append(f"grant {name}={value}")
 
+        for block in sorted(set(current.human_receipts)):
+            cur_count = current.human_receipts.count(block)
+            if cur_count > parent.human_receipts.count(block):
+                first_line = block.splitlines()[0] if block else "### Receipt — human"
+                changes.append(f"human receipt ({first_line})")
+
+        if current.grants and parent.grants:
+            if current.outcome != parent.outcome:
+                changes.append("modified Outcome while grant is active")
+            if current.scope != parent.scope:
+                changes.append("modified Scope while grant is active")
+            if "deploy" in current.grants and current.rollback != parent.rollback:
+                changes.append("modified Rollback while deploy grant is active")
+        return changes
+
+    # Merge commit (2+ parents): defend against evil merges AND revocation replay.
+    mb_list = merge_bases or []
     for name, value in sorted(current.grants.items()):
-        if not any(p.grants.get(name) == value for p in parent_list):
+        if not any(p.grants.get(name) == value for p in parents):
             changes.append(f"grant {name}={value}")
+        elif not all(p.grants.get(name) == value for p in parents):
+            if any(mb.grants.get(name) == value for mb in mb_list):
+                changes.append(f"re-introduced revoked grant {name}={value}")
 
-    # Count multiset of human receipts so appending a duplicate still counts.
-    for block in set(current.human_receipts):
+    for block in sorted(set(current.human_receipts)):
         cur_count = current.human_receipts.count(block)
-        max_parent = max(p.human_receipts.count(block) for p in parent_list)
+        max_parent = max(p.human_receipts.count(block) for p in parents)
+        min_parent = min(p.human_receipts.count(block) for p in parents)
+        first_line = block.splitlines()[0] if block else "### Receipt — human"
         if cur_count > max_parent:
-            first_line = block.splitlines()[0] if block else "### Receipt — human"
             changes.append(f"human receipt ({first_line})")
+        elif cur_count > min_parent and any(
+            mb.human_receipts.count(block) >= cur_count for mb in mb_list
+        ):
+            changes.append(f"re-introduced removed human receipt ({first_line})")
+
+    if current.grants:
+        if current.outcome not in {p.outcome for p in parents}:
+            changes.append("modified Outcome while grant is active")
+        if current.scope not in {p.scope for p in parents}:
+            changes.append("modified Scope while grant is active")
+        if "deploy" in current.grants and current.rollback not in {p.rollback for p in parents}:
+            changes.append("modified Rollback while deploy grant is active")
 
     return changes
+
+
+def _approvers_changes(
+    current: frozenset[str] | None,
+    parents: list[frozenset[str] | None],
+    merge_bases: list[frozenset[str] | None] | None = None,
+) -> list[str]:
+    """Return descriptions of any change to ``cartable/approvers.md`` requiring a signature."""
+    if len(parents) <= 1:
+        parent = parents[0] if parents else None
+        if current == parent:
+            return []
+        if parent is None and current is not None:
+            return ["created approvers.md"]
+        if parent is not None and current is None:
+            return ["deleted approvers.md"]
+        return ["modified approvers.md"]
+
+    mb_list = merge_bases or []
+    if current not in parents:
+        return ["modified approvers.md in merge"]
+    if len(set(parents)) > 1 and current in mb_list:
+        return ["reverted approvers.md change in merge"]
+    return []
 
 
 def _read_blob(repo_root: Path, rev: str, rel_posix: str) -> str | None:
@@ -175,6 +281,90 @@ def _verify_commit_signature(
     if code == "U":
         return False, signer, f"signature valid for {signer or 'key'} but not trusted ({summary})"
     return False, signer, f"signature rejected (status={code or 'none'}): {summary}"
+
+
+def _verify_approvers_file(
+    repo_root: Path,
+    cartable: Path,
+    rev_range: str,
+    has_head: bool,
+    signers_path: Path | None,
+    verified: list[VerifiedGrantEvent],
+    violations: list[GrantViolation],
+) -> None:
+    approvers_path = cartable / "approvers.md"
+    try:
+        rel_posix = approvers_path.resolve().relative_to(repo_root).as_posix()
+    except ValueError:
+        return
+
+    if has_head:
+        log = _git(
+            repo_root,
+            "rev-list",
+            "--full-history",
+            "--reverse",
+            rev_range,
+            "--",
+            rel_posix,
+            check=False,
+        )
+        commits = [line.strip() for line in log.stdout.splitlines() if line.strip()]
+        for commit in commits:
+            cur = parse_approvers_text(_read_blob(repo_root, commit, rel_posix))
+            parents_raw = _git(
+                repo_root, "rev-list", "--parents", "-n", "1", commit
+            ).stdout.strip().split()
+            parent_shas = parents_raw[1:]
+            parent_states = [
+                parse_approvers_text(_read_blob(repo_root, p, rel_posix))
+                for p in parent_shas
+            ]
+            mb_states = [
+                parse_approvers_text(_read_blob(repo_root, mb, rel_posix))
+                for mb in _merge_bases(repo_root, parent_shas)
+            ]
+            changes = _approvers_changes(cur, parent_states, mb_states)
+            if not changes:
+                continue
+            ok, signer, reason = _verify_commit_signature(repo_root, commit, signers_path)
+            if ok:
+                verified.append(
+                    VerifiedGrantEvent(
+                        path=rel_posix,
+                        commit=commit[:12],
+                        signer=signer,
+                        changes=tuple(changes),
+                    )
+                )
+            else:
+                violations.append(
+                    GrantViolation(
+                        path=rel_posix,
+                        commit=commit[:12],
+                        reason=f"{', '.join(changes)} — {reason}",
+                    )
+                )
+
+    disk_text = approvers_path.read_text(encoding="utf-8") if approvers_path.is_file() else None
+    disk_approvers = parse_approvers_text(disk_text)
+    head_approvers = (
+        parse_approvers_text(_read_blob(repo_root, "HEAD", rel_posix))
+        if has_head
+        else None
+    )
+    dirty_changes = _approvers_changes(disk_approvers, [head_approvers])
+    if dirty_changes:
+        violations.append(
+            GrantViolation(
+                path=rel_posix,
+                commit="WORKTREE",
+                reason=(
+                    f"{', '.join(dirty_changes)} — uncommitted change in working tree "
+                    "(must be in a signed commit)"
+                ),
+            )
+        )
 
 
 def verify_grants(
@@ -232,6 +422,7 @@ def verify_grants(
             log = _git(
                 repo_root,
                 "rev-list",
+                "--full-history",
                 "--reverse",
                 rev_range,
                 "--",
@@ -249,8 +440,21 @@ def verify_grants(
                     extract_grant_state(_read_blob(repo_root, p, rel_posix))
                     for p in parent_shas
                 ]
-                changes = _introduced_changes(cur_state, parent_states)
+                mb_states = [
+                    extract_grant_state(_read_blob(repo_root, mb, rel_posix))
+                    for mb in _merge_bases(repo_root, parent_shas)
+                ]
+                changes = _introduced_changes(cur_state, parent_states, mb_states)
                 if not changes:
+                    continue
+                if cur_state.parse_error is not None:
+                    violations.append(
+                        GrantViolation(
+                            path=rel_posix,
+                            commit=commit[:12],
+                            reason=f"{', '.join(changes)} — card frontmatter must parse cleanly",
+                        )
+                    )
                     continue
                 ok, signer, reason = _verify_commit_signature(
                     repo_root, commit, signers_path
@@ -273,9 +477,18 @@ def verify_grants(
                         )
                     )
 
-        # 2. Fail closed on uncommitted grant or human receipt edits in the working tree.
+        # 2. Fail closed on uncommitted protected edits or broken frontmatter in the working tree.
         disk_text = path.read_text(encoding="utf-8")
         disk_state = extract_grant_state(disk_text)
+        if disk_state.parse_error is not None:
+            violations.append(
+                GrantViolation(
+                    path=rel_posix,
+                    commit="WORKTREE",
+                    reason=f"invalid frontmatter: {disk_state.parse_error}",
+                )
+            )
+            continue
         head_state = (
             extract_grant_state(_read_blob(repo_root, "HEAD", rel_posix))
             if has_head
@@ -293,5 +506,17 @@ def verify_grants(
                     ),
                 )
             )
+
+    # 3. Protect cartable/approvers.md on full-cartable checks.
+    if card_id is None:
+        _verify_approvers_file(
+            repo_root,
+            cartable,
+            rev_range,
+            has_head,
+            signers_path,
+            verified,
+            violations,
+        )
 
     return VerifyReport(verified=verified, violations=violations)

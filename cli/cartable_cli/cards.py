@@ -47,9 +47,11 @@ _RECEIPT_HEAD = re.compile(
 )
 _H2 = re.compile(r"^##\s+")
 _WHO_LINE = re.compile(r"^-\s+Who:\s*(.*?)\s*$")
+_SESSION_LINE = re.compile(r"^-\s+Session:\s*(.*?)\s*$")
 _DID_LINE = re.compile(r"^-\s+Did:\s*(.*?)\s*$")
-_GRANT_COMMIT = re.compile(r"^Grants `[a-z]+` for commit [0-9a-fA-F]{7,64}\.$")
-_GRANT_TRUE = re.compile(r"^Grants `[a-z]+` = true\.$")
+_LEGACY_GRANT_LINE = re.compile(r"^-\s+(Grants\s+`[a-z]+`(?:\s+for commit [0-9a-fA-F]{7,64}|\s*=\s*(?:true|false))\.?)\s*$")
+_GRANT_COMMIT = re.compile(r"^Grants `([a-z]+)` for commit ([0-9a-fA-F]{7,64})\.?$")
+_GRANT_TRUE = re.compile(r"^Grants `([a-z]+)` = true\.?$")
 _PREFIX_RE = re.compile(r"[a-z][a-z0-9]{0,7}\Z")
 # Shared filename key. The id is the leading number, or prefix-number.
 # `0042-slug.md` is 0042; `a-0042-slug.md` is a-0042. The first hyphen
@@ -78,7 +80,10 @@ class Receipt:
     state_errors: list[str] = field(default_factory=list)
     who: str = ""
     who_line: int | None = None
+    session: str = ""
+    session_line: int | None = None
     dids: list[str] = field(default_factory=list)
+    legacy_grants: list[str] = field(default_factory=list)
 
 
 def today() -> str:
@@ -363,7 +368,9 @@ def iter_receipts(text: str) -> list[Receipt]:
                 end = cursor
                 break
         state, state_line, errors = _parse_state_lines(lines, start + 1, end)
-        who, who_line, dids = _parse_who_did(lines, start + 1, end)
+        who, who_line, session, session_line, dids, legacy_grants = _parse_who_did(
+            lines, start + 1, end
+        )
         receipts.append(
             Receipt(
                 role=role,
@@ -375,7 +382,10 @@ def iter_receipts(text: str) -> list[Receipt]:
                 state_errors=errors,
                 who=who,
                 who_line=who_line,
+                session=session,
+                session_line=session_line,
                 dids=dids,
+                legacy_grants=legacy_grants,
             )
         )
     return receipts
@@ -383,20 +393,32 @@ def iter_receipts(text: str) -> list[Receipt]:
 
 def _parse_who_did(
     lines: list[str], start: int, end: int
-) -> tuple[str, int | None, list[str]]:
+) -> tuple[str, int | None, str, int | None, list[str], list[str]]:
     who = ""
     who_line: int | None = None
+    session = ""
+    session_line: int | None = None
     dids: list[str] = []
+    legacy_grants: list[str] = []
     for index in range(start, end):
         who_match = _WHO_LINE.match(lines[index])
         if who_match and who_line is None:
             who = who_match.group(1).strip()
             who_line = index
             continue
+        session_match = _SESSION_LINE.match(lines[index])
+        if session_match and session_line is None:
+            session = session_match.group(1).strip()
+            session_line = index
+            continue
         did_match = _DID_LINE.match(lines[index])
         if did_match:
             dids.append(did_match.group(1).strip())
-    return who, who_line, dids
+            continue
+        legacy_match = _LEGACY_GRANT_LINE.match(lines[index])
+        if legacy_match:
+            legacy_grants.append(legacy_match.group(1).strip())
+    return who, who_line, session, session_line, dids, legacy_grants
 
 
 def _parse_state_lines(
@@ -461,6 +483,52 @@ def verifier_yes_after_last_worker(receipts: list[Receipt]) -> bool:
     return False
 
 
+def verifier_session_problems(
+    receipts: list[Receipt], *, require_session: bool = False
+) -> list[str]:
+    """Refuse self-verified cards when worker and verifier share a session id."""
+    last_worker_idx = -1
+    last_worker: Receipt | None = None
+    for index, receipt in enumerate(receipts):
+        if receipt.role == "worker":
+            last_worker_idx = index
+            last_worker = receipt
+
+    accepting_verifier: Receipt | None = None
+    for index, receipt in enumerate(receipts):
+        if index <= last_worker_idx:
+            continue
+        if receipt.role == "verifier" and receipt.state.get("verified") == "yes":
+            accepting_verifier = receipt
+
+    if accepting_verifier is None:
+        return []
+
+    problems: list[str] = []
+    v_session = accepting_verifier.session.strip()
+    if v_session.lower() in {"same", "self"}:
+        problems.append(
+            f"verifier receipt declares non-independent session {v_session!r}"
+        )
+    if last_worker is not None:
+        w_session = last_worker.session.strip()
+        if w_session and v_session and w_session == v_session:
+            problems.append(
+                f"verifier receipt shares session {v_session!r} with the last "
+                "worker receipt (verification must run in a separate session)"
+            )
+    if require_session:
+        if not v_session:
+            problems.append(
+                "verifier receipt is missing '- Session: <id>' (--strict-session)"
+            )
+        if last_worker is not None and not last_worker.session.strip():
+            problems.append(
+                "last worker receipt is missing '- Session: <id>' (--strict-session)"
+            )
+    return problems
+
+
 def parse_state_arg(spec: str | None) -> dict[str, str]:
     """Parse ``--state``. Omitted keys default to ``unknown`` (fail closed)."""
     state = {key: "unknown" for key in STATE_KEYS}
@@ -507,18 +575,25 @@ def render_receipt(
     unknown: str,
     limits: str,
     day: str,
+    session: str = "",
 ) -> str:
     # Contract section 5. The em dash is the one used in the card template.
     lines = [
         f"### Receipt \u2014 {role} \u2014 {day}",
         f"- Who: {who}",
-        f"- Base: {base}   Result: {result}",
-        f"- Did: {did}",
-        f"- Checks: {checks}",
-        f"- State: {render_state(state)}",
-        f"- Unknown: {unknown}",
-        f"- Limits and follow-ups: {limits}",
     ]
+    if session:
+        lines.append(f"- Session: {session}")
+    lines.extend(
+        [
+            f"- Base: {base}   Result: {result}",
+            f"- Did: {did}",
+            f"- Checks: {checks}",
+            f"- State: {render_state(state)}",
+            f"- Unknown: {unknown}",
+            f"- Limits and follow-ups: {limits}",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -554,6 +629,134 @@ def is_positive_grant(did: str) -> bool:
     """A human Did line that records a grant other than ``= false``."""
     text = did.strip()
     return _GRANT_COMMIT.fullmatch(text) is not None or _GRANT_TRUE.fullmatch(text) is not None
+
+
+def parse_grant_did(did: str) -> tuple[str, bool] | None:
+    """Return ``(grant_name, bound_to_commit)`` for a positive grant line, else None."""
+    text = did.strip()
+    commit_match = _GRANT_COMMIT.fullmatch(text)
+    if commit_match is not None:
+        return commit_match.group(1), True
+    true_match = _GRANT_TRUE.fullmatch(text)
+    if true_match is not None:
+        return true_match.group(1), False
+    return None
+
+
+def _clean_section_body(value: str, section_name: str) -> str:
+    text = value.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
+    for line in text.splitlines():
+        if _H2.match(line):
+            raise CartableError(
+                f"{section_name.lower()} cannot contain a level-2 heading ('## ')"
+            )
+    return text.strip("\n")
+
+
+def _set_or_insert_top_level(doc: Document, key: str, value: str, *, after: str) -> None:
+    existing = doc.scalar(key)
+    if existing is not None and not existing.is_map:
+        doc.set_scalar(key, value)
+        return
+    anchor = after if doc.scalar(after) is not None else "id"
+    doc.insert_top_level(key, value, after=anchor)
+
+
+def update_card(
+    doc: Document,
+    *,
+    title: str | None = None,
+    repo: str | None = None,
+    base: str | None = None,
+    budget: str | None = None,
+    memory: str | None = None,
+    roles: dict[str, str] | None = None,
+    outcome: str | None = None,
+    scope: str | None = None,
+    acceptance: str | None = None,
+    context: str | None = None,
+    rollback: str | None = None,
+    decision: str | None = None,
+    day: str | None = None,
+) -> list[str]:
+    """Update allowed non-permission fields and body sections of a card.
+
+    Permissions, status, id, and owner are intentionally excluded so their
+    dedicated gated commands remain the only writers.
+    """
+    updated: list[str] = []
+    if title is not None:
+        clean = one_line(title)
+        if not clean:
+            raise CartableError("title is empty")
+        _set_or_insert_top_level(doc, "title", clean, after="id")
+        updated.append("title")
+    if repo is not None:
+        _set_or_insert_top_level(doc, "repo", one_line(repo), after="status")
+        updated.append("repo")
+    if base is not None:
+        anchor = "repo" if doc.scalar("repo") is not None else "status"
+        _set_or_insert_top_level(doc, "base", one_line(base), after=anchor)
+        updated.append("base")
+    if budget is not None:
+        _set_or_insert_top_level(doc, "budget", one_line(budget), after="base")
+        updated.append("budget")
+    if memory is not None:
+        clean = one_line(memory)
+        if clean and not memory_ok(clean):
+            raise CartableError('memory must be "written: …" or "not needed: …"')
+        _set_or_insert_top_level(doc, "memory", clean, after="base")
+        updated.append("memory")
+    if roles:
+        valid_roles = {"orchestrator", "planner", "worker", "verifier"}
+        for role_key, role_val in roles.items():
+            if role_key not in valid_roles:
+                raise CartableError(
+                    f"unknown role field {role_key!r}; expected orchestrator, planner, worker, verifier"
+                )
+            doc.set_scalar(role_key, one_line(role_val), parent="roles")
+            updated.append(f"roles.{role_key}")
+    for section_name, raw_val in (
+        ("Outcome", outcome),
+        ("Scope", scope),
+        ("Acceptance", acceptance),
+        ("Context", context),
+        ("Rollback", rollback),
+    ):
+        if raw_val is not None:
+            doc.set_section(section_name, _clean_section_body(raw_val, section_name))
+            updated.append(section_name.lower())
+    if decision is not None:
+        clean = one_line(decision)
+        if not clean:
+            raise CartableError("decision is empty")
+        if not re.match(r"^\d{4}-\d{2}-\d{2}\b", clean):
+            entry = f"{day or today()} \u2014 {clean}"
+        else:
+            entry = clean
+        doc.append_to_section("Decisions", entry)
+        updated.append("decisions")
+    if not updated:
+        raise CartableError("nothing to update: pass at least one field or section")
+    return updated
+
+
+def parse_approvers_text(text: str | None) -> frozenset[str] | None:
+    """Parse approver names from ``approvers.md`` text, or None if absent."""
+    if text is None:
+        return None
+    names: list[str] = []
+    seen: set[str] = set()
+    for line in blank_comments(text.replace("\r\n", "\n").replace("\r", "\n")).splitlines():
+        match = _APPROVER_ITEM.match(line)
+        if match is None:
+            continue
+        name = one_line(match.group(1))
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return frozenset(names)
 
 
 def owner_name(doc: Document) -> str:

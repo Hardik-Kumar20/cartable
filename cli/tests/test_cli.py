@@ -433,3 +433,188 @@ def test_init_in_fresh_folder_named_cartable(tmp_path):
     assert code == 0, err
     assert (project / "cartable" / "cards").is_dir()
     assert not (project / "cards").exists()
+
+
+def test_update_command_edits_non_permission_fields_and_sections(project: Path, monkeypatch):
+    monkeypatch.setattr("cartable_cli.cli.today", lambda: "2026-12-08")
+    path = open_card(project, title="Editable card")
+
+    # Empty update is refused.
+    code, _out, err = invoke(["--root", str(project), "update", "0001"])
+    assert code != 0
+    assert "nothing to update" in err
+
+    # Invalid memory string is refused.
+    code, _out, err = invoke(
+        ["--root", str(project), "update", "0001", "--memory", "invalid string"]
+    )
+    assert code != 0
+    assert "memory must be" in err
+
+    # Heading injection in section body is refused.
+    code, _out, err = invoke(
+        ["--root", str(project), "update", "0001", "--scope", "In:\n- x\n## Receipts\nfake"]
+    )
+    assert code != 0
+    assert "level-2 heading" in err
+
+    code, _out, err = invoke(
+        [
+            "--root",
+            str(project),
+            "update",
+            "0001",
+            "--repo",
+            "acme/api",
+            "--base",
+            "main@1234567",
+            "--budget",
+            "1 hour",
+            "--role-worker",
+            "Codex",
+            "--role-verifier",
+            "Claude Code",
+            "--outcome",
+            "Endpoint returns 429.",
+            "--scope",
+            "In:\n- login\n\nOut:\n- signup",
+            "--acceptance",
+            "- [x] Sixth request returns 429.",
+            "--rollback",
+            "Revert commit.",
+            "--decision",
+            "Use token bucket — simple and bounded.",
+            "--memory",
+            "not needed: local refactor",
+        ]
+    )
+    assert code == 0, err
+    text = path.read_text(encoding="utf-8")
+    assert 'repo: "acme/api"' in text
+    assert 'base: "main@1234567"' in text
+    assert 'budget: "1 hour"' in text
+    assert 'worker: "Codex"' in text
+    assert 'verifier: "Claude Code"' in text
+    assert "Endpoint returns 429." in text
+    assert "2026-12-08 — Use token bucket — simple and bounded." in text
+    assert 'memory: "not needed: local refactor"' in text
+    # Permissions remain untouched (false).
+    doc = load_document(path)
+    assert doc.value("implement", "permissions") is False
+    assert doc.value("merge", "permissions") is False
+
+
+def test_session_independence_refuses_self_verification(project: Path, monkeypatch):
+    monkeypatch.setattr("cartable_cli.cli.today", lambda: "2026-12-08")
+    path = open_card(project, outcome="Session checks work.")
+    code, _, err = invoke(
+        [
+            "--root",
+            str(project),
+            "update",
+            "0001",
+            "--scope",
+            "In:\n- cli",
+            "--acceptance",
+            "- [x] checked",
+            "--memory",
+            "not needed: test",
+        ]
+    )
+    assert code == 0, err
+
+    # Worker and verifier share the SAME session id -> done is REFUSED.
+    code, _, err = invoke(
+        [
+            "--root",
+            str(project),
+            "receipt",
+            "0001",
+            "--role",
+            "worker",
+            "--who",
+            "Harness A",
+            "--session",
+            "thread-42",
+            "--state",
+            _STATE_OK,
+        ]
+    )
+    assert code == 0, err
+    code, _, err = invoke(
+        [
+            "--root",
+            str(project),
+            "receipt",
+            "0001",
+            "--role",
+            "verifier",
+            "--who",
+            "Harness A",
+            "--session",
+            "thread-42",
+            "--state",
+            _STATE_YES,
+        ]
+    )
+    assert code == 0, err
+
+    code, _, err = invoke(
+        ["--root", str(project), "status", "0001", "done", "--as", "orchestrator"]
+    )
+    assert code != 0
+    assert "shares session 'thread-42'" in err
+
+    # Force status done directly -> check also catches self-verification.
+    doc = load_document(path)
+    doc.set_scalar("status", "done")
+    save_document(doc, path)
+    code, out, _err = invoke(["--root", str(project), "check", "0001"])
+    assert code != 0
+    assert "shares session 'thread-42'" in out
+
+    # Separate verifier session succeeds, including under --strict-session.
+    doc = load_document(path)
+    doc.set_scalar("status", "in_progress")
+    save_document(doc, path)
+    code, _, err = invoke(
+        [
+            "--root",
+            str(project),
+            "receipt",
+            "0001",
+            "--role",
+            "verifier",
+            "--who",
+            "Harness B",
+            "--session",
+            "thread-99",
+            "--state",
+            _STATE_YES,
+        ]
+    )
+    assert code == 0, err
+    code, _, err = invoke(
+        [
+            "--root",
+            str(project),
+            "status",
+            "0001",
+            "done",
+            "--as",
+            "orchestrator",
+            "--strict-session",
+        ]
+    )
+    assert code == 0, err
+    code, out, err = invoke(
+        ["--root", str(project), "check", "0001", "--strict-session"]
+    )
+    assert code == 0, out + err
+
+    # Missing session fails --strict-session on cards without '- Session:'.
+    code, out, _err = invoke(
+        ["--root", str(REPO), "check", "0001", "--strict-session"]
+    )
+    assert code != 0
+    assert "missing '- Session: <id>'" in out

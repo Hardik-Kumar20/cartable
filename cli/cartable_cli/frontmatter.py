@@ -141,9 +141,23 @@ def parse_lines(lines: list[str]) -> Document:
     return Document(lines=lines, fm_end=end, scalars=_scalars(lines, end))
 
 
+_MAP_KEYS = frozenset({"permissions", "roles"})
+
+
+def _next_nonempty_indent(lines: list[str], start: int, end: int) -> int:
+    for idx in range(start, end):
+        line = lines[idx]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        leading = line[: len(line) - len(line.lstrip(" \t"))]
+        return len(leading.expandtabs(2))
+    return -1
+
+
 def _scalars(lines: list[str], end: int) -> list[Scalar]:
     scalars: list[Scalar] = []
     stack: list[tuple[int, str]] = []
+    seen: set[tuple[str | None, str]] = set()
     for index in range(1, end):
         line = lines[index]
         if not line.strip() or line.lstrip().startswith("#"):
@@ -157,8 +171,16 @@ def _scalars(lines: list[str], end: int) -> list[Scalar]:
         while stack and indent_len <= stack[-1][0]:
             stack.pop()
         parent = stack[-1][1] if stack else None
+        if (parent, key) in seen:
+            full_key = f"{parent}.{key}" if parent else key
+            raise CartableError(f"duplicate frontmatter key '{full_key}' (line {index + 1})")
+        seen.add((parent, key))
+        has_children = _next_nonempty_indent(lines, index + 1, end) > indent_len
+        allow_empty_map = has_children or (parent is None and key in _MAP_KEYS)
         try:
-            value, quoted, comment, is_map = _parse_rest(match.group("rest"))
+            value, quoted, comment, is_map = _parse_rest(
+                match.group("rest"), allow_empty_map=allow_empty_map
+            )
         except CartableError as exc:
             raise CartableError(f"{exc} (line {index + 1})") from exc
         if is_map:
@@ -178,10 +200,14 @@ def _scalars(lines: list[str], end: int) -> list[Scalar]:
     return scalars
 
 
-def _parse_rest(rest: str) -> tuple[object, bool, str, bool]:
+def _parse_rest(
+    rest: str, *, allow_empty_map: bool = True
+) -> tuple[object, bool, str, bool]:
     stripped = rest.lstrip(" \t")
     if stripped == "" or stripped.startswith("#"):
-        return None, False, _comment_from(rest), True
+        if allow_empty_map:
+            return None, False, _comment_from(rest), True
+        return "", False, _comment_from(rest), False
     if stripped[0] in "\"'":
         value, after = _parse_quoted(stripped)
         return value, True, after, False

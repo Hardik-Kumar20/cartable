@@ -114,6 +114,7 @@ Every role that acts on a card appends a receipt. A receipt is short and checkab
 ```markdown
 ### Receipt — <role> — <date>
 - Who: <harness / model / person>, as observed in the run, not as configured by name
+- Session: <optional session or thread id, to prove worker and verifier ran separately>
 - Base: <branch or commit>   Result: <commit, PR, artifact>
 - Did: <what changed, in two lines>
 - Checks: <command → result>, <screenshot or URL → what it shows>

@@ -48,7 +48,8 @@
 ## Quick Start
 
 ```bash
-pip install ./cli          # installs `cartable` and `cartable-mcp` (Python 3.10+, zero deps)
+pip install "git+https://github.com/iamsupersocks/cartable.git#subdirectory=cli"
+# or from a local clone: pip install ./cli   (Python 3.10+, zero runtime deps)
 cartable init              # creates cartable/cards/_template.md and cartable/memory/decisions.md
 cartable open --title "Rate limit login" \
   --outcome "POST /login returns 429 on the sixth attempt from one client within a minute."
@@ -99,8 +100,8 @@ Cartable separates three scopes so heavy agent activity never floods long-term n
 
 Plain Markdown files alone protect against **ambiguity and accidental scope creep**, not against an agent that has filesystem write access to the same repository. Cartable does not pretend otherwise; when you need tamper-evident enforcement, three concrete guards are built in:
 
-- **Signed human grants at level 0 (`cartable verify-grants`).** Checks that every git commit (and working-tree edit) introducing a permission grant or `### Receipt — human` block is cryptographically signed by a trusted key in an out-of-repo SSH `allowed_signers` file (or GPG keyring). Spoofed git authors, unsigned edits and rogue keys fail closed. See [cli/README.md](cli/README.md#verify-grants).
-- **Scoped MCP server (`cartable-mcp`).** Read-only by default (`--allow-mutations` required for writes), `--root` pinning, optional `--allowed-roles worker|verifier`, and no `cartable_grant` tool or `role="human"` over MCP. See [docs/mcp.md](docs/mcp.md).
+- **Signed human grants at level 0 (`cartable verify-grants`).** Checks that every git commit (and working-tree edit) introducing a permission grant, re-introducing a revoked grant in a merge, appending a `### Receipt — human` block, modifying `Outcome`/`Scope`/`Rollback` under an active grant, or changing `cartable/approvers.md` is cryptographically signed by a trusted key in an out-of-repo SSH `allowed_signers` file (or GPG keyring). Spoofed git authors, duplicate frontmatter keys, unsigned edits and rogue keys fail closed. See [cli/README.md](cli/README.md#verify-grants).
+- **Scoped MCP server (`cartable-mcp`).** Read-only by default (`--allow-mutations` required for writes), `--root` pinning, optional `--allowed-roles worker|verifier` with matching `tools/list` filtering, full card updates without direct disk edits (`cartable_update`), and no `cartable_grant` tool or `role="human"` over MCP. See [docs/mcp.md](docs/mcp.md).
 - **Instruction file guard (`scripts/instruction_guard.py`).** In shared repositories, checks which GitHub account actually pushed or merged changes to `AGENTS.md`, `CLAUDE.md` and `.cursor/rules/` before your agents obey them. See [docs/instruction-guard.md](docs/instruction-guard.md).
 
 At level 1, permissions move off-repo to a board with separate human and agent accounts ([docs/vikunja.md](docs/vikunja.md)).
@@ -174,7 +175,7 @@ Every open item below is small and self-contained — see [CONTRIBUTING.md](CONT
 | Surface | Ready | Open for contributions |
 | --- | --- | --- |
 | **Harnesses** | [`AGENTS.md`](adapters/AGENTS.md), [`CLAUDE.md`](adapters/CLAUDE.md), [Cursor](adapters/cursor/cartable.mdc), [T3 Code](docs/t3-code.md), [Agent Skill](skill/cartable/SKILL.md) | [Gemini CLI (#7)](https://github.com/iamsupersocks/cartable/issues/7), [Windsurf / Cline / Aider / Zed / OpenCode (#8)](https://github.com/iamsupersocks/cartable/issues/8) |
-| **CLI, MCP & Security** | [`cartable` CLI](cli/), [`cartable verify-grants`](cli/README.md#verify-grants), [`cartable-mcp`](docs/mcp.md), [GitHub Action](action.yml), [`instruction_guard.py`](docs/instruction-guard.md) | [`cartable stats` (#10)](https://github.com/iamsupersocks/cartable/issues/10) |
+| **CLI, MCP & Security** | [`cartable` CLI](cli/) (`update`, `stats`, `--session`), [`cartable verify-grants`](cli/README.md#verify-grants), [`cartable-mcp`](docs/mcp.md), [GitHub Action](action.yml), [`instruction_guard.py`](docs/instruction-guard.md) | JSON receipt schema, additional CI helpers |
 | **Level 1 · Boards** | [Vikunja guide](docs/vikunja.md) | [GitHub Projects (#11)](https://github.com/iamsupersocks/cartable/issues/11), Linear, Plane, Kanboard, Kairélys |
 | **Level 2 · Queues** | [Hermes Kanban guide](docs/hermes.md) | Any queue with dependencies and isolated worktrees |
 | **Level 3 · Memory** | [Obsidian + Optimike Obsidian MCP](docs/obsidian.md) | Other local-first note systems with governed writes |
