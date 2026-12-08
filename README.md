@@ -20,7 +20,7 @@
   <a href="docs/contract.md">Contract</a> ·
   <a href="docs/mcp.md">MCP Server</a> ·
   <a href="docs/obsidian.md">Obsidian Memory</a> ·
-  <a href="#twenty-weeks-of-real-work">Field Report</a> ·
+  <a href="#ai-factory-twenty-weeks-of-real-work">Field Report</a> ·
   <a href="#trust-boundaries">Trust Boundaries</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
@@ -108,11 +108,11 @@ At level 1, permissions move off-repo to a board with separate human and agent a
 
 ---
 
-## Twenty weeks of real work
+## AI Factory: twenty weeks of real work
 
 We run our own work this way. From July to December 2026, one person's board went through 2,288 cards across 27 products and projects, with eleven worker configurations and five planner configurations from eight model families.
 
-![Field report: 2,288 contracts, 160 cards refused by the verifier, and what it caught](docs/img/field-report.svg)
+![Cartable AI Factory — 20 weeks in production: 2,288 contracts, 160 cards refused by the verifier, and what it caught](docs/img/field-report-ai-factory.png)
 
 - **1 card in 11 that reached the verifier was refused at least once** (160 of 1,757). By approximate keyword tags, 92 of those would have broken a production path and 35 touched security or privacy.
 - **40 were refused while the worker's own tests were green.** A check that only reran those tests would have passed them.
