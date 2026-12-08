@@ -16,6 +16,7 @@ from cartable_cli.cards import (
     ROLES,
     SHA_RE,
     STATES,
+    card_id_from_name,
     is_granted,
     iter_card_paths,
     iter_receipts,
@@ -87,7 +88,8 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
         try:
             doc = load_document(path)
         except CartableError as exc:
-            raise CartableError(f"{path.name}: {exc}") from exc
+            ident = card_id_from_name(path.name) or "unknown"
+            raise CartableError(f"card {ident}: {exc}") from exc
 
         status = str(doc.value("status", default="")).strip()
         if status in cards_by_status:

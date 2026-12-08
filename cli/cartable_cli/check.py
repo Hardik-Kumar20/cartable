@@ -8,6 +8,7 @@ from pathlib import Path
 from cartable_cli.cards import (
     STATES,
     card_id_from_name,
+    comment_integrity_problems,
     grant_value_ok,
     has_content,
     is_granted,
@@ -40,7 +41,7 @@ class Finding:
 def done_problems(text: str, *, strict_session: bool = False) -> list[str]:
     doc = Document.parse(text)
     receipts = iter_receipts(text)
-    problems: list[str] = []
+    problems: list[str] = [msg for _line, msg in comment_integrity_problems(text)]
     if not verifier_yes_after_last_worker(receipts):
         problems.append(
             "no verifier receipt with verified=yes after the last worker receipt"
@@ -163,6 +164,9 @@ def check_text(
         line, body = found
         if not exempt and not has_content(body, structured=structured):
             findings.append(Finding(path, line + 1, f"{section.lower()} is empty"))
+
+    for c_line, c_msg in comment_integrity_problems(text):
+        findings.append(Finding(path, c_line, c_msg))
 
     receipts = iter_receipts(text)
     for receipt in receipts:

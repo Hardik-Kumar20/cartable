@@ -206,6 +206,39 @@ def _read_blob_any(repo_root: Path, rev: str, candidates: list[str]) -> tuple[st
     return None, None
 
 
+def _nearest_valid_state(
+    repo_root: Path,
+    start_rev: str,
+    candidate_paths: list[str],
+    initial_blob: str | None,
+) -> CardGrantState:
+    """Resolve a parent's grant state, stepping past unparseable typo commits."""
+    state = extract_grant_state(initial_blob)
+    if state.parse_error is None:
+        return state
+    # Walk back along first-parent history to find the last parseable state.
+    log = _git(
+        repo_root,
+        "rev-list",
+        "--first-parent",
+        f"{start_rev}^",
+        "--",
+        *candidate_paths,
+        check=False,
+    )
+    if log.returncode != 0:
+        return CardGrantState(grants={}, human_receipts=())
+    for ancestor in log.stdout.splitlines():
+        ancestor = ancestor.strip()
+        if not ancestor:
+            continue
+        _, blob = _read_blob_any(repo_root, ancestor, candidate_paths)
+        anc_state = extract_grant_state(blob)
+        if anc_state.parse_error is None:
+            return anc_state
+    return CardGrantState(grants={}, human_receipts=())
+
+
 def _introduced_changes(
     current: CardGrantState,
     parents: list[CardGrantState],
@@ -511,10 +544,14 @@ def verify_grants(
                                 p_blob = _read_blob(repo_root, p, old_path)
                     else:
                         _, p_blob = _read_blob_any(repo_root, p, all_paths)
-                    parent_states.append(extract_grant_state(p_blob))
+                    parent_states.append(
+                        _nearest_valid_state(repo_root, p, all_paths, p_blob)
+                    )
 
                 mb_states = [
-                    extract_grant_state(_read_blob_any(repo_root, mb, all_paths)[1])
+                    _nearest_valid_state(
+                        repo_root, mb, all_paths, _read_blob_any(repo_root, mb, all_paths)[1]
+                    )
                     for mb in _merge_bases(repo_root, parent_shas)
                 ]
                 changes = _introduced_changes(cur_state, parent_states, mb_states)

@@ -647,3 +647,104 @@ def test_session_independence_refuses_self_verification(project: Path, monkeypat
     )
     assert code != 0
     assert "missing '- Session: <id>'" in out
+
+
+def test_html_comment_smuggling_cannot_hide_receipts(project: Path, monkeypatch):
+    monkeypatch.setattr("cartable_cli.cli.today", lambda: "2026-12-08")
+    path = open_card(project, outcome="No hidden receipts.")
+    invoke(
+        [
+            "--root",
+            str(project),
+            "update",
+            "0001",
+            "--scope",
+            "In:\n- cli",
+            "--acceptance",
+            "- [x] checked",
+            "--memory",
+            "not needed: test",
+        ]
+    )
+
+    # update refuses HTML comment markers directly.
+    code, _out, err = invoke(
+        ["--root", str(project), "update", "0001", "--context", "safe <!-- hidden"]
+    )
+    assert code != 0
+    assert "HTML comment" in err
+
+    # Reassembly gadget '<!###--' and '--###>' cannot smuggle '<!--' or '-->' via receipt.
+    _receipt(project, "worker", state=_STATE_OK)
+    _receipt(project, "verifier", state=_STATE_YES)
+    # Pure gadget collapses to empty and is rejected outright.
+    code, _out, err = invoke(
+        [
+            "--root",
+            str(project),
+            "receipt",
+            "0001",
+            "--role",
+            "orchestrator",
+            "--who",
+            "<!###--",
+            "--did",
+            "open comment attempt",
+        ]
+    )
+    assert code != 0
+    assert "who is empty" in err
+
+    # Gadget embedded inside valid text is stripped completely to a fixpoint.
+    code, _out, err = invoke(
+        [
+            "--root",
+            str(project),
+            "receipt",
+            "0001",
+            "--role",
+            "orchestrator",
+            "--who",
+            "Agent <!###--",
+            "--did",
+            "open <!<!###---- comment attempt",
+        ]
+    )
+    assert code == 0, err
+    _receipt(project, "worker", state=_STATE_OK)
+    code, _out, err = invoke(
+        [
+            "--root",
+            str(project),
+            "receipt",
+            "0001",
+            "--role",
+            "orchestrator",
+            "--who",
+            "Agent --###>",
+            "--did",
+            "close ----###>> comment attempt",
+        ]
+    )
+    assert code == 0, err
+
+    # Second worker receipt MUST remain visible, so done is refused!
+    code, _out, err = invoke(
+        ["--root", str(project), "status", "0001", "done", "--as", "orchestrator"]
+    )
+    assert code != 0
+    assert "after the last worker receipt" in err
+
+    # Even if someone edits the file directly to comment out a concrete receipt, check and done fail.
+    raw = path.read_text(encoding="utf-8")
+    tampered = raw + "\n<!--\n### Receipt — worker — 2026-12-08\n- Who: hidden\n-->\n"
+    path.write_text(tampered, encoding="utf-8")
+    code, out, _err = invoke(["--root", str(project), "check", "0001"])
+    assert code != 0
+    assert "HTML comment hides a concrete receipt" in out
+
+    # Unterminated comment also fails check.
+    path.write_text(raw + "\n<!-- unterminated\n", encoding="utf-8")
+    code, out, _err = invoke(["--root", str(project), "check", "0001"])
+    assert code != 0
+    assert "unterminated HTML comment" in out

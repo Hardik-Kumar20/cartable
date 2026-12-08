@@ -95,12 +95,16 @@ def template_bytes() -> bytes:
 
 
 def one_line(value: str | None) -> str:
-    """Collapse a free-text field so it cannot open a new receipt or section."""
+    """Collapse a free-text field so it cannot open a new receipt, comment, or section."""
     if value is None:
         return ""
     text = value.replace("\x00", "")
     text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
-    text = text.replace("<!--", "").replace("-->", "").replace("###", "")
+    while True:
+        cleaned = text.replace("<!--", "").replace("-->", "").replace("###", "")
+        if cleaned == text:
+            break
+        text = cleaned
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -661,6 +665,10 @@ def parse_grant_did(did: str) -> tuple[str, bool] | None:
 
 def _clean_section_body(value: str, section_name: str) -> str:
     text = value.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
+    if "<!--" in text or "-->" in text:
+        raise CartableError(
+            f"{section_name.lower()} cannot contain HTML comment markers ('<!--' or '-->')"
+        )
     for line in text.splitlines():
         if _H2.match(line):
             raise CartableError(
@@ -671,6 +679,29 @@ def _clean_section_body(value: str, section_name: str) -> str:
                 f"{section_name.lower()} cannot contain a receipt heading ('### Receipt')"
             )
     return text.strip("\n")
+
+
+def comment_integrity_problems(text: str) -> list[tuple[int, str]]:
+    """Detect unterminated HTML comments or comments hiding concrete receipts."""
+    normalised = text.replace("\r\n", "\n").replace("\r", "\n")
+    problems: list[tuple[int, str]] = []
+    for match in _COMMENT_RE.finditer(normalised):
+        comment_body = match.group(0)
+        start_line = normalised.count("\n", 0, match.start()) + 1
+        for offset, line in enumerate(comment_body.splitlines()):
+            if _RECEIPT_HEAD.match(line.strip()):
+                problems.append(
+                    (
+                        start_line + offset,
+                        "HTML comment hides a concrete receipt heading",
+                    )
+                )
+    stripped = blank_comments(normalised)
+    pos = stripped.find("<!--")
+    if pos != -1:
+        line = stripped.count("\n", 0, pos) + 1
+        problems.append((line, "unterminated HTML comment ('<!--')"))
+    return problems
 
 
 def _set_or_insert_top_level(doc: Document, key: str, value: str, *, after: str) -> None:

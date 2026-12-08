@@ -453,6 +453,20 @@ def test_quoted_yaml_key_rename_shallow_clone_and_fixed_typo_edge_cases(tmp_path
     assert code == 0, err
     _commit(repo, "signed grant", signing_key=human_key)
 
+    # 2b. Typo-then-fix AFTER a signed grant passes (does not treat already-signed grant as new).
+    granted_raw = card_path.read_text(encoding="utf-8")
+    card_path.write_text(
+        granted_raw.replace("  push: false", "  push: false\n  push: false", 1),
+        encoding="utf-8",
+    )
+    _commit(repo, "accidental duplicate push key after grant")
+    card_path.write_text(granted_raw, encoding="utf-8")
+    _commit(repo, "remove accidental duplicate push key")
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 0, err
+
     renamed = card_path.with_name("0001-renamed-card.md")
     _run(repo, "git", "mv", str(card_path), str(renamed))
     _commit(repo, "rename card without changing grant")

@@ -275,9 +275,10 @@ def test_stats_does_not_miscredit_first_pass_and_names_broken_card(project: Path
     assert data["by_worker"]["Worker A"]["first_pass_checked"] == 0
     assert data["by_worker"]["Worker B"]["verified_pass"] == 1
 
-    # Broken card names its file in the error.
-    bad = project / "cartable" / "cards" / "0099-broken.md"
+    # Broken card identifies its card id without leaking its slugified title.
+    bad = project / "cartable" / "cards" / "0099-secret-slug-title.md"
     bad.write_text("no frontmatter here\n", encoding="utf-8")
     code, _out, err = invoke(["--root", str(project), "stats"])
     assert code != 0
-    assert "0099-broken.md" in err
+    assert "card 0099" in err
+    assert "secret-slug-title" not in err
