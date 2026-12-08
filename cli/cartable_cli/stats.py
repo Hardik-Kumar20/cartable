@@ -6,6 +6,7 @@ appear in the output unless ``by_worker=True`` is explicitly requested.
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,13 @@ from cartable_cli.cards import (
     verifier_yes_after_last_worker,
 )
 from cartable_cli.errors import CartableError
+
+_OBSERVED_NOTE = re.compile(r"\s*\(observed[^)]*\)\s*$", re.IGNORECASE)
+
+
+def _normalize_who(raw: str) -> str:
+    """Strip trailing observational notes like '(observed in the run log)'."""
+    return _OBSERVED_NOTE.sub("", raw.strip()).strip()
 
 
 def _percentile(sorted_values: list[float], p: float) -> float:
@@ -76,7 +84,11 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
     worker_metrics: dict[str, dict[str, Any]] = {}
 
     for path in paths:
-        doc = load_document(path)
+        try:
+            doc = load_document(path)
+        except CartableError as exc:
+            raise CartableError(f"{path.name}: {exc}") from exc
+
         status = str(doc.value("status", default="")).strip()
         if status in cards_by_status:
             cards_by_status[status] += 1
@@ -109,7 +121,7 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
         refusal_since_last_worker = False
 
         first_worker_who = ""
-        first_worker_checked = False
+        first_worker_window_closed = False
 
         for idx, receipt in enumerate(receipts):
             if receipt.role in receipts_by_role:
@@ -124,11 +136,14 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
             elif receipt.role == "worker":
                 has_worker = True
                 worker_runs += 1
-                who = receipt.who.strip()
+                who = _normalize_who(receipt.who)
                 if prev_worker_who and who and who != prev_worker_who:
                     worker_changes += 1
                     if refusal_since_last_worker:
                         worker_changes_after_refusal += 1
+                if first_worker_who and not first_worker_window_closed:
+                    # A second worker run began before any verifier verdict on the first run.
+                    first_worker_window_closed = True
                 if who:
                     prev_worker_who = who
                     if not first_worker_who:
@@ -168,8 +183,13 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
                 if verdict == "failed":
                     refused = True
                     refusal_since_last_worker = True
-                if by_worker and first_worker_who and not first_worker_checked and verdict in {"yes", "failed"}:
-                    first_worker_checked = True
+                if (
+                    by_worker
+                    and first_worker_who
+                    and not first_worker_window_closed
+                    and verdict in {"yes", "failed"}
+                ):
+                    first_worker_window_closed = True
                     entry = worker_metrics.get(first_worker_who)
                     if entry is not None:
                         entry["first_pass_checked"] += 1

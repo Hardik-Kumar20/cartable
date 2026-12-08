@@ -141,6 +141,7 @@ def parse_lines(lines: list[str]) -> Document:
     return Document(lines=lines, fm_end=end, scalars=_scalars(lines, end))
 
 
+_LIST_ITEM = re.compile(r"^[ \t]*-\s+")
 _MAP_KEYS = frozenset({"permissions", "roles"})
 
 
@@ -164,7 +165,9 @@ def _scalars(lines: list[str], end: int) -> list[Scalar]:
             continue
         match = _KEY_LINE.match(line)
         if match is None:
-            continue
+            if _LIST_ITEM.match(line) is not None:
+                continue
+            raise CartableError(f"unsupported frontmatter syntax (line {index + 1})")
         indent = match.group("indent")
         key = match.group("key")
         indent_len = len(indent.expandtabs(2))

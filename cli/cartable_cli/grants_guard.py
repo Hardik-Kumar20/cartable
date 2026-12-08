@@ -11,7 +11,8 @@ tree change) that:
 - modifies `## Outcome`, `## Scope`, or (when `deploy` is granted) `## Rollback`
   while a permission grant is active on the card,
 - modifies `cartable/approvers.md` (when checking the full cartable), or
-- breaks card frontmatter parsing (for example, duplicate YAML keys)
+- leaves HEAD or the working tree with unparseable card frontmatter (for
+  example, duplicate YAML keys or unsupported key syntax)
 
 is cryptographically signed by a trusted key (SSH ``allowed_signers`` or GPG).
 """
@@ -95,6 +96,11 @@ def _git_root(project: Path) -> Path:
     return Path(proc.stdout.strip()).resolve()
 
 
+def _is_shallow(repo_root: Path) -> bool:
+    proc = _git(repo_root, "rev-parse", "--is-shallow-repository", check=False)
+    return proc.returncode == 0 and proc.stdout.strip() == "true"
+
+
 def _section_norm(doc: Document, name: str) -> str:
     info = section_info(doc, name)
     if info is None:
@@ -148,6 +154,58 @@ def _merge_bases(repo_root: Path, parent_shas: list[str]) -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
+def _historical_paths(repo_root: Path, rel_posix: str) -> list[str]:
+    """Return ``rel_posix`` plus any earlier paths from git renames."""
+    proc = _git(
+        repo_root,
+        "log",
+        "--follow",
+        "--name-only",
+        "--format=",
+        "--",
+        rel_posix,
+        check=False,
+    )
+    paths: list[str] = [rel_posix]
+    if proc.returncode == 0:
+        for line in proc.stdout.splitlines():
+            candidate = line.strip()
+            if candidate and candidate not in paths:
+                paths.append(candidate)
+    return paths
+
+
+def _renamed_from(repo_root: Path, parent: str, commit: str, new_path: str) -> str | None:
+    """If ``new_path`` was renamed from another path between ``parent`` and ``commit``, return it."""
+    proc = _git(
+        repo_root,
+        "diff-tree",
+        "-r",
+        "-M",
+        "--name-status",
+        "--no-commit-id",
+        parent,
+        commit,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0].startswith("R") and parts[2] == new_path:
+            return parts[1]
+    return None
+
+
+def _read_blob_any(repo_root: Path, rev: str, candidates: list[str]) -> tuple[str | None, str | None]:
+    """Return ``(path, blob_text)`` for the first candidate path present in ``rev``."""
+    for candidate in candidates:
+        blob = _read_blob(repo_root, rev, candidate)
+        if blob is not None:
+            return candidate, blob
+    return None, None
+
+
 def _introduced_changes(
     current: CardGrantState,
     parents: list[CardGrantState],
@@ -155,8 +213,6 @@ def _introduced_changes(
 ) -> list[str]:
     """Return descriptions of any protected change requiring a human signature."""
     if current.parse_error is not None:
-        if not parents or not any(p.parse_error == current.parse_error for p in parents):
-            return [f"invalid frontmatter: {current.parse_error}"]
         return []
 
     changes: list[str] = []
@@ -382,6 +438,12 @@ def verify_grants(
     if not cards_dir.is_dir():
         raise CartableError("no cartable/cards directory; run cartable init")
 
+    if _is_shallow(repo_root):
+        raise CartableError(
+            "shallow git clone detected; verify-grants requires full history "
+            "(for example, fetch-depth: 0 in actions/checkout)"
+        )
+
     signers_path: Path | None = None
     if allowed_signers is not None:
         signers_path = Path(allowed_signers).expanduser().resolve()
@@ -417,8 +479,9 @@ def verify_grants(
         except ValueError as exc:
             raise CartableError(f"card is outside git repository: {path}") from exc
 
-        # 1. Check git history commits touching this card.
+        # 1. Check git history commits touching this card (including prior renamed paths).
         if has_head:
+            all_paths = _historical_paths(repo_root, rel_posix)
             log = _git(
                 repo_root,
                 "rev-list",
@@ -426,43 +489,45 @@ def verify_grants(
                 "--reverse",
                 rev_range,
                 "--",
-                rel_posix,
+                *all_paths,
                 check=False,
             )
             commits = [line.strip() for line in log.stdout.splitlines() if line.strip()]
             for commit in commits:
-                cur_state = extract_grant_state(_read_blob(repo_root, commit, rel_posix))
+                cur_path, cur_blob = _read_blob_any(repo_root, commit, all_paths)
+                cur_state = extract_grant_state(cur_blob)
                 parents_raw = _git(
                     repo_root, "rev-list", "--parents", "-n", "1", commit
                 ).stdout.strip().split()
                 parent_shas = parents_raw[1:]
-                parent_states = [
-                    extract_grant_state(_read_blob(repo_root, p, rel_posix))
-                    for p in parent_shas
-                ]
+                parent_states: list[CardGrantState] = []
+                for p in parent_shas:
+                    p_blob: str | None = None
+                    if cur_path is not None:
+                        p_blob = _read_blob(repo_root, p, cur_path)
+                        if p_blob is None:
+                            old_path = _renamed_from(repo_root, p, commit, cur_path)
+                            if old_path is not None:
+                                p_blob = _read_blob(repo_root, p, old_path)
+                    else:
+                        _, p_blob = _read_blob_any(repo_root, p, all_paths)
+                    parent_states.append(extract_grant_state(p_blob))
+
                 mb_states = [
-                    extract_grant_state(_read_blob(repo_root, mb, rel_posix))
+                    extract_grant_state(_read_blob_any(repo_root, mb, all_paths)[1])
                     for mb in _merge_bases(repo_root, parent_shas)
                 ]
                 changes = _introduced_changes(cur_state, parent_states, mb_states)
                 if not changes:
                     continue
-                if cur_state.parse_error is not None:
-                    violations.append(
-                        GrantViolation(
-                            path=rel_posix,
-                            commit=commit[:12],
-                            reason=f"{', '.join(changes)} — card frontmatter must parse cleanly",
-                        )
-                    )
-                    continue
                 ok, signer, reason = _verify_commit_signature(
                     repo_root, commit, signers_path
                 )
+                shown_path = cur_path or rel_posix
                 if ok:
                     verified.append(
                         VerifiedGrantEvent(
-                            path=rel_posix,
+                            path=shown_path,
                             commit=commit[:12],
                             signer=signer,
                             changes=tuple(changes),
@@ -471,11 +536,24 @@ def verify_grants(
                 else:
                     violations.append(
                         GrantViolation(
-                            path=rel_posix,
+                            path=shown_path,
                             commit=commit[:12],
                             reason=f"{', '.join(changes)} — {reason}",
                         )
                     )
+
+            # Fail closed if HEAD itself has unparseable card frontmatter.
+            head_state = extract_grant_state(_read_blob(repo_root, "HEAD", rel_posix))
+            if head_state.parse_error is not None:
+                violations.append(
+                    GrantViolation(
+                        path=rel_posix,
+                        commit="HEAD",
+                        reason=f"invalid frontmatter: {head_state.parse_error}",
+                    )
+                )
+        else:
+            head_state = CardGrantState(grants={}, human_receipts=())
 
         # 2. Fail closed on uncommitted protected edits or broken frontmatter in the working tree.
         disk_text = path.read_text(encoding="utf-8")
@@ -489,11 +567,6 @@ def verify_grants(
                 )
             )
             continue
-        head_state = (
-            extract_grant_state(_read_blob(repo_root, "HEAD", rel_posix))
-            if has_head
-            else CardGrantState(grants={}, human_receipts=())
-        )
         dirty_changes = _introduced_changes(disk_state, [head_state])
         if dirty_changes:
             violations.append(

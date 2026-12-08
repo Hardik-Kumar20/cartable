@@ -226,7 +226,7 @@ def test_stats_counts_quartiles_privacy_and_scorecard(project: Path, monkeypatch
 
 
 def test_stats_on_repository_example_card():
-    code, out, err = invoke(["--root", str(REPO), "stats", "--json"])
+    code, out, err = invoke(["--root", str(REPO), "stats", "--json", "--by-worker"])
     assert code == 0, err
     data = json.loads(out)
     assert data["cards_total"] == 1
@@ -234,8 +234,50 @@ def test_stats_on_repository_example_card():
     assert data["cards_independently_verified"] == 1
     assert data["cards_refused_at_least_once"] == 1
     assert data["cards_refused_then_done"] == 1
+    # Observational suffix '(observed in the run log)' is normalized away.
+    assert data["worker_changes"] == 0
+    assert data["worker_changes_after_refusal"] == 0
+    assert list(data["by_worker"].keys()) == ["Harness B, model Y"]
+    assert data["by_worker"]["Harness B, model Y"] == {
+        "runs": 2,
+        "cards": 1,
+        "verified_pass": 1,
+        "verified_fail": 1,
+        "first_pass_checked": 1,
+        "first_pass_accepted": 0,
+        "first_pass_acceptance_rate": 0.0,
+    }
     # Legacy `- Grants `merge` for commit 8c41d07.` is counted too.
     assert data["grant_lines"] == 1
     assert data["grant_lines_bound_to_commit"] == 1
     assert data["active_grants"] == 3
     assert data["active_grants_bound_to_commit"] == 1
+
+
+def test_stats_does_not_miscredit_first_pass_and_names_broken_card(project: Path, monkeypatch):
+    # Worker A runs, then Worker B runs BEFORE any verifier -> verifier pass must NOT credit Worker A's first_pass.
+    open_card(project, title="Two workers before verify", outcome="Ok")
+    _add_receipt(
+        project, "0001", role="worker", who="Worker A", day="2026-12-01",
+        state="implemented=yes,verified=no,published=n/a,deployed=n/a", monkeypatch=monkeypatch,
+    )
+    _add_receipt(
+        project, "0001", role="worker", who="Worker B", day="2026-12-01",
+        state="implemented=yes,verified=no,published=n/a,deployed=n/a", monkeypatch=monkeypatch,
+    )
+    _add_receipt(
+        project, "0001", role="verifier", who="Verifier Z", day="2026-12-01",
+        state="implemented=yes,verified=yes,published=n/a,deployed=n/a", monkeypatch=monkeypatch,
+    )
+    code, out, err = invoke(["--root", str(project), "stats", "--json", "--by-worker"])
+    assert code == 0, err
+    data = json.loads(out)
+    assert data["by_worker"]["Worker A"]["first_pass_checked"] == 0
+    assert data["by_worker"]["Worker B"]["verified_pass"] == 1
+
+    # Broken card names its file in the error.
+    bad = project / "cartable" / "cards" / "0099-broken.md"
+    bad.write_text("no frontmatter here\n", encoding="utf-8")
+    code, _out, err = invoke(["--root", str(project), "stats"])
+    assert code != 0
+    assert "0099-broken.md" in err

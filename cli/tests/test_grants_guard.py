@@ -416,3 +416,74 @@ def test_contract_drift_after_grant_duplicate_keys_and_approvers_guard(tmp_path:
     )
     assert code == 1
     assert "deleted approvers.md" in err
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="ssh-keygen required")
+def test_quoted_yaml_key_rename_shallow_clone_and_fixed_typo_edge_cases(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+
+    keys_dir = tmp_path / "keys"
+    keys_dir.mkdir()
+    human_key = keys_dir / "human_ed25519"
+    human_pub = _gen_ssh_key(human_key, "alice@example.com")
+    allowed = keys_dir / "allowed_signers"
+    allowed.write_text(f"alice@example.com {human_pub}\n", encoding="utf-8")
+
+    code, _, err = invoke(["init", "--root", str(repo)])
+    assert code == 0, err
+    card_path = open_card(repo, title="Original name", outcome="Works")
+    _commit(repo, "open card")
+
+    # 1. Historical frontmatter typo fixed in a later commit does not poison forever.
+    raw_ok = card_path.read_text(encoding="utf-8")
+    card_path.write_text(raw_ok.replace("status: draft", "status : draft", 1), encoding="utf-8")
+    _commit(repo, "accidental typo")
+    card_path.write_text(raw_ok, encoding="utf-8")
+    _commit(repo, "fix typo")
+
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 0, err
+
+    # 2. Signed grant + clean git mv rename passes without false positive.
+    code, _, err = invoke(["grant", "--root", str(repo), "0001", "merge=8c41d07"])
+    assert code == 0, err
+    _commit(repo, "signed grant", signing_key=human_key)
+
+    renamed = card_path.with_name("0001-renamed-card.md")
+    _run(repo, "git", "mv", str(card_path), str(renamed))
+    _commit(repo, "rename card without changing grant")
+
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 0, err
+
+    # 3. Quoted YAML key bypass ('"deploy": true') fails closed in verify-grants.
+    tampered = renamed.read_text(encoding="utf-8").replace(
+        "  deploy: false", '  deploy: false\n  "deploy": true', 1
+    )
+    renamed.write_text(tampered, encoding="utf-8")
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 1
+    assert "unsupported frontmatter syntax" in err
+    _run(repo, "git", "checkout", "--", str(renamed))
+
+    # 4. Shallow clone fails cleanly with fetch-depth hint.
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "--depth", "1", f"file://{repo}", str(shallow)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(shallow), "--allowed-signers", str(allowed)]
+    )
+    assert code == 1
+    assert "fetch-depth: 0" in err

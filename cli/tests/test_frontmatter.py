@@ -103,3 +103,40 @@ def test_empty_unquoted_scalars_are_editable_while_maps_stay_maps():
     rewritten = doc.text()
     assert "owner: alice   # who drives it" in rewritten
     assert 'memory: "not needed: test"' in rewritten
+
+
+def test_quoted_and_spaced_yaml_keys_fail_closed_while_list_items_pass():
+    import pytest
+    from cartable_cli.errors import CartableError
+
+    for bad_line in (
+        '  "deploy": true',
+        "  'deploy': true",
+        "  deploy : true",
+        "  {deploy: true}",
+    ):
+        text = (
+            "---\n"
+            'id: "0001"\n'
+            "status: draft\n"
+            "permissions:\n"
+            "  deploy: false\n"
+            f"{bad_line}\n"
+            "---\n"
+        )
+        with pytest.raises(CartableError, match="unsupported frontmatter syntax"):
+            Document.parse(text)
+
+    with_list = (
+        "---\n"
+        'id: "0001"\n'
+        "status: draft\n"
+        "links:\n"
+        "  - https://example.com/pr/1\n"
+        "permissions:\n"
+        "  deploy: false\n"
+        "---\n"
+    )
+    doc = Document.parse(with_list)
+    assert doc.value("id") == "0001"
+    assert doc.value("deploy", "permissions") is False

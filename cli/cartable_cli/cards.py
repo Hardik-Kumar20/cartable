@@ -351,22 +351,38 @@ def section_info(doc: Document, name: str) -> tuple[int, str] | None:
 
 
 def iter_receipts(text: str) -> list[Receipt]:
-    """Receipts outside HTML comments. The template's example is ignored."""
+    """Receipts inside ``## Receipts`` outside HTML comments.
+
+    Restricting to ``## Receipts`` prevents receipt-like headings inside
+    Outcome, Scope, Context, or Rollback from forging verifier or human
+    receipts.
+    """
     lines = blank_comments(text).split("\n")
     if text.endswith("\n") and lines:
         lines = lines[:-1]
-    headings: list[tuple[int, str, str]] = []
+
+    section_start: int | None = None
+    section_end = len(lines)
     for index, line in enumerate(lines):
-        match = _RECEIPT_HEAD.match(line)
+        if _H2.match(line):
+            heading_name = line[2:].strip()
+            if section_start is not None:
+                section_end = index
+                break
+            if heading_name == "Receipts":
+                section_start = index + 1
+
+    if section_start is None:
+        return []
+
+    headings: list[tuple[int, str, str]] = []
+    for index in range(section_start, section_end):
+        match = _RECEIPT_HEAD.match(lines[index])
         if match:
             headings.append((index, match.group(1), match.group(2)))
     receipts: list[Receipt] = []
     for position, (start, role, day) in enumerate(headings):
-        end = headings[position + 1][0] if position + 1 < len(headings) else len(lines)
-        for cursor in range(start + 1, end):
-            if _H2.match(lines[cursor]):
-                end = cursor
-                break
+        end = headings[position + 1][0] if position + 1 < len(headings) else section_end
         state, state_line, errors = _parse_state_lines(lines, start + 1, end)
         who, who_line, session, session_line, dids, legacy_grants = _parse_who_did(
             lines, start + 1, end
@@ -512,7 +528,7 @@ def verifier_session_problems(
         )
     if last_worker is not None:
         w_session = last_worker.session.strip()
-        if w_session and v_session and w_session == v_session:
+        if w_session and v_session and w_session.casefold() == v_session.casefold():
             problems.append(
                 f"verifier receipt shares session {v_session!r} with the last "
                 "worker receipt (verification must run in a separate session)"
@@ -649,6 +665,10 @@ def _clean_section_body(value: str, section_name: str) -> str:
         if _H2.match(line):
             raise CartableError(
                 f"{section_name.lower()} cannot contain a level-2 heading ('## ')"
+            )
+        if re.match(r"^###\s+Receipt\b", line):
+            raise CartableError(
+                f"{section_name.lower()} cannot contain a receipt heading ('### Receipt')"
             )
     return text.strip("\n")
 
