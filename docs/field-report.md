@@ -4,7 +4,7 @@ These figures come from the board that runs one person's work across several pro
 
 Only counts are published. No card titles, project names, people, code or receipt text leave the board.
 
-![Field report: 2,288 contracts, 160 cards refused by the verifier, and what it caught](img/field-report.svg)
+![Cartable AI Factory — 20 weeks in production: 2,288 contracts, 160 cards refused by the verifier, and what it caught](img/field-report-ai-factory.png)
 
 ## The numbers
 
