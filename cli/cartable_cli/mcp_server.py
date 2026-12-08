@@ -3,12 +3,15 @@
 
 Exposes the Cartable contract over newline-delimited JSON-RPC 2.0 on stdio so
 Claude Code, Codex, Cursor, T3 Code, Hermes, OpenCode, and any other MCP client
-share the same card, receipt, and lint semantics as the ``cartable`` CLI.
+share the same card, receipt, stats, and lint semantics as the ``cartable`` CLI.
 
 Security boundaries enforced in code:
 - Read-only by default; pass ``--allow-mutations`` to enable write tools.
 - ``cartable_grant`` is intentionally omitted: only humans grant permissions.
 - ``role="human"`` is rejected on receipts and status changes over MCP.
+- Orchestrator-only card management tools (init, open, update, claim, release)
+  require ``orchestrator`` in ``--allowed-roles`` and are hidden from
+  ``tools/list`` when disabled.
 - When ``--root`` is set on startup, per-call ``root`` overrides are refused.
 """
 
@@ -47,10 +50,13 @@ from cartable_cli.cards import (
     slugify,
     template_bytes,
     today,
+    update_card,
 )
 from cartable_cli.check import Finding, check_text, done_problems, duplicate_findings
 from cartable_cli.cli import open_prefix
 from cartable_cli.errors import CartableError
+from cartable_cli.grants_guard import verify_grants
+from cartable_cli.stats import compute_stats
 
 SERVER_NAME = "cartable-mcp"
 SERVER_VERSION = __version__
@@ -155,6 +161,13 @@ def _require_str(
     return value
 
 
+def _optional_bool(arguments: dict[str, Any], key: str, default: bool = False) -> bool:
+    val = arguments.get(key, default)
+    if not isinstance(val, bool):
+        raise ToolError("invalid_input", f"'{key}' must be a boolean")
+    return val
+
+
 def _check_extra_args(arguments: dict[str, Any], allowed: set[str], tool_name: str) -> None:
     extra = sorted(set(arguments) - allowed)
     if extra:
@@ -162,6 +175,14 @@ def _check_extra_args(arguments: dict[str, Any], allowed: set[str], tool_name: s
             "invalid_input",
             f"{tool_name}: unexpected parameter(s): {', '.join(extra)}",
             {"unexpected": extra},
+        )
+
+
+def _require_orchestrator(config: ServerConfig, action: str) -> None:
+    if "orchestrator" not in config.allowed_roles:
+        raise ToolError(
+            "role_not_allowed",
+            f"{action} requires the 'orchestrator' role to be enabled on this server",
         )
 
 
@@ -268,9 +289,7 @@ def _handle_list(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
 def _handle_show(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
     _check_extra_args(arguments, {"root", "card_id", "include_body"}, "cartable_show")
     card_id = _require_str(arguments, "card_id")
-    include_body = arguments.get("include_body", False)
-    if not isinstance(include_body, bool):
-        raise ToolError("invalid_input", "'include_body' must be a boolean")
+    include_body = _optional_bool(arguments, "include_body", False)
     project, cartable = _resolve_root(arguments, config)
     path = find_card(cartable, card_id)
     doc = load_document(path)
@@ -306,8 +325,9 @@ def _handle_show(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
 
 
 def _handle_check(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
-    _check_extra_args(arguments, {"root", "card_id"}, "cartable_check")
+    _check_extra_args(arguments, {"root", "card_id", "strict_session"}, "cartable_check")
     card_id = _require_str(arguments, "card_id", required=False, allow_empty=True).strip()
+    strict_session = _optional_bool(arguments, "strict_session", False)
     project, cartable = _resolve_root(arguments, config)
     cards_dir = cartable / "cards"
     approvers = load_approvers(cartable)
@@ -331,6 +351,7 @@ def _handle_check(arguments: dict[str, Any], config: ServerConfig) -> dict[str, 
                 path,
                 text.replace("\r\n", "\n").replace("\r", "\n"),
                 approvers=allowed,
+                strict_session=strict_session,
             )
         )
     selected = {path.resolve() for path in paths}
@@ -352,8 +373,57 @@ def _handle_check(arguments: dict[str, Any], config: ServerConfig) -> dict[str, 
     }
 
 
+def _handle_stats(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(arguments, {"root", "by_worker"}, "cartable_stats")
+    by_worker = _optional_bool(arguments, "by_worker", False)
+    _project, cartable = _resolve_root(arguments, config)
+    return compute_stats(cartable, by_worker=by_worker)
+
+
+def _handle_verify_grants(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(
+        arguments,
+        {"root", "card_id", "base", "allowed_signers"},
+        "cartable_verify_grants",
+    )
+    card_id = _require_str(arguments, "card_id", required=False, allow_empty=True).strip() or None
+    base = _require_str(arguments, "base", required=False, allow_empty=True).strip() or None
+    allowed_signers = (
+        _require_str(arguments, "allowed_signers", required=False, allow_empty=True).strip() or None
+    )
+    project, _cartable = _resolve_root(arguments, config)
+    report = verify_grants(
+        root=project.as_posix(),
+        card_id=card_id,
+        base=base,
+        allowed_signers=allowed_signers,
+        allow_in_repo_signers=False,
+    )
+    return {
+        "ok": report.ok,
+        "verified": [
+            {
+                "path": e.path,
+                "commit": e.commit,
+                "signer": e.signer,
+                "changes": list(e.changes),
+            }
+            for e in report.verified
+        ],
+        "violations": [
+            {
+                "path": v.path,
+                "commit": v.commit,
+                "reason": v.reason,
+            }
+            for v in report.violations
+        ],
+    }
+
+
 def _handle_init(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
     _check_extra_args(arguments, {"root"}, "cartable_init")
+    _require_orchestrator(config, "initializing a cartable")
     project, cartable = _resolve_root(arguments, config)
     cards = cartable / "cards"
     memory = cartable / "memory"
@@ -380,6 +450,7 @@ def _handle_init(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
 
 def _handle_open(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
     _check_extra_args(arguments, {"root", "title", "outcome", "prefix"}, "cartable_open")
+    _require_orchestrator(config, "opening a card")
     raw_title = _require_str(arguments, "title")
     raw_outcome = arguments.get("outcome")
     raw_prefix = arguments.get("prefix")
@@ -418,6 +489,87 @@ def _handle_open(arguments: dict[str, Any], config: ServerConfig) -> dict[str, A
     }
 
 
+def _handle_update(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    _check_extra_args(
+        arguments,
+        {
+            "root",
+            "card_id",
+            "title",
+            "repo",
+            "base",
+            "budget",
+            "memory",
+            "roles",
+            "outcome",
+            "scope",
+            "acceptance",
+            "context",
+            "rollback",
+            "decision",
+        },
+        "cartable_update",
+    )
+    _require_orchestrator(config, "updating a card")
+    card_id = _require_str(arguments, "card_id")
+
+    str_fields: dict[str, str | None] = {}
+    for key in (
+        "title",
+        "repo",
+        "base",
+        "budget",
+        "memory",
+        "outcome",
+        "scope",
+        "acceptance",
+        "context",
+        "rollback",
+        "decision",
+    ):
+        val = arguments.get(key)
+        if val is not None and not isinstance(val, str):
+            raise ToolError("invalid_input", f"parameter '{key}' must be a string")
+        str_fields[key] = val
+
+    raw_roles = arguments.get("roles")
+    roles: dict[str, str] | None = None
+    if raw_roles is not None:
+        if not isinstance(raw_roles, dict):
+            raise ToolError("invalid_input", "'roles' must be an object mapping role names to strings")
+        roles = {}
+        for rk, rv in raw_roles.items():
+            if not isinstance(rk, str) or not isinstance(rv, str):
+                raise ToolError("invalid_input", "'roles' entries must map string keys to string values")
+            roles[rk] = rv
+
+    project, cartable = _resolve_root(arguments, config)
+    path = find_card(cartable, card_id)
+    doc = load_document(path)
+    updated = update_card(
+        doc,
+        title=str_fields["title"],
+        repo=str_fields["repo"],
+        base=str_fields["base"],
+        budget=str_fields["budget"],
+        memory=str_fields["memory"],
+        roles=roles,
+        outcome=str_fields["outcome"],
+        scope=str_fields["scope"],
+        acceptance=str_fields["acceptance"],
+        context=str_fields["context"],
+        rollback=str_fields["rollback"],
+        decision=str_fields["decision"],
+        day=today(),
+    )
+    save_document(doc, path)
+    return {
+        "card_id": str(doc.value("id", default=card_id)),
+        "updated": updated,
+        "path": _rel_path(path, project),
+    }
+
+
 def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
     _check_extra_args(
         arguments,
@@ -426,6 +578,7 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
             "card_id",
             "role",
             "who",
+            "session",
             "base",
             "result",
             "did",
@@ -441,6 +594,7 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
     who = one_line(_require_str(arguments, "who"))
     if not who:
         raise CartableError("who is empty")
+    session = one_line(_require_str(arguments, "session", required=False, allow_empty=True))
     state = _parse_mcp_state(arguments.get("state"))
     base = one_line(_require_str(arguments, "base", required=False, allow_empty=True))
     result = one_line(_require_str(arguments, "result", required=False, allow_empty=True))
@@ -455,6 +609,7 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
     block = render_receipt(
         role=role,
         who=who,
+        session=session,
         base=base,
         result=result,
         did=did,
@@ -475,12 +630,15 @@ def _handle_receipt(arguments: dict[str, Any], config: ServerConfig) -> dict[str
 
 
 def _handle_status(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
-    _check_extra_args(arguments, {"root", "card_id", "state", "as_role"}, "cartable_status")
+    _check_extra_args(
+        arguments, {"root", "card_id", "state", "as_role", "strict_session"}, "cartable_status"
+    )
     card_id = _require_str(arguments, "card_id")
     target = _require_str(arguments, "state")
     if target not in STATES:
         raise ToolError("invalid_input", f"state must be one of: {', '.join(STATES)}")
     role = _validate_agent_role(_require_str(arguments, "as_role"), config, "as_role")
+    strict_session = _optional_bool(arguments, "strict_session", False)
     allowed = WHO_MAY_SET[target]
     if role not in allowed:
         if target == "done":
@@ -493,7 +651,7 @@ def _handle_status(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
     path = find_card(cartable, card_id)
     doc = load_document(path)
     if target == "done":
-        problems = done_problems(doc.text())
+        problems = done_problems(doc.text(), strict_session=strict_session)
         if problems:
             raise CartableError("refusing done: " + "; ".join(problems))
     doc.set_scalar("status", target)
@@ -507,11 +665,7 @@ def _handle_status(arguments: dict[str, Any], config: ServerConfig) -> dict[str,
 
 def _handle_claim(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
     _check_extra_args(arguments, {"root", "card_id", "owner"}, "cartable_claim")
-    if "orchestrator" not in config.allowed_roles:
-        raise ToolError(
-            "role_not_allowed",
-            "claiming a card requires the 'orchestrator' role to be enabled on this server",
-        )
+    _require_orchestrator(config, "claiming a card")
     card_id = _require_str(arguments, "card_id")
     name = one_line(_require_str(arguments, "owner"))
     if not name:
@@ -555,11 +709,7 @@ def _handle_claim(arguments: dict[str, Any], config: ServerConfig) -> dict[str, 
 
 def _handle_release(arguments: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
     _check_extra_args(arguments, {"root", "card_id", "owner"}, "cartable_release")
-    if "orchestrator" not in config.allowed_roles:
-        raise ToolError(
-            "role_not_allowed",
-            "releasing a card requires the 'orchestrator' role to be enabled on this server",
-        )
+    _require_orchestrator(config, "releasing a card")
     card_id = _require_str(arguments, "card_id")
     name = one_line(_require_str(arguments, "owner"))
     if not name:
@@ -595,6 +745,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "cartable_list",
         "description": "List Cartable cards with id, status, owner, title, and path.",
         "read_only": True,
+        "orchestrator_only": False,
         "idempotent": True,
         "handler": _handle_list,
         "inputSchema": {
@@ -610,6 +761,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
         "name": "cartable_show",
         "description": "Read a Cartable card's frontmatter, permissions, and last receipt (optionally full Markdown body).",
         "read_only": True,
+        "orchestrator_only": False,
         "idempotent": True,
         "handler": _handle_show,
         "inputSchema": {
@@ -628,14 +780,59 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "cartable_check",
-        "description": "Lint one Cartable card or all cards against the contract (status, duplicates, verifier-after-worker, memory, approvers).",
+        "description": "Lint one Cartable card or all cards against the contract (status, duplicates, verifier-after-worker, session independence, memory, approvers).",
         "read_only": True,
+        "orchestrator_only": False,
         "idempotent": True,
         "handler": _handle_check,
         "inputSchema": {
             "type": "object",
             "properties": {
                 "card_id": {"type": "string", "description": "Optional single card id to lint."},
+                "strict_session": {
+                    "type": "boolean",
+                    "description": "Require explicit, distinct '- Session:' ids on worker and verifier receipts for done cards.",
+                },
+                "root": _ROOT_PROP,
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_stats",
+        "description": "Compute field-report counts (status, verification, refusals, grants, cycle days) from cartable/cards/ without exposing card titles or receipt text.",
+        "read_only": True,
+        "orchestrator_only": False,
+        "idempotent": True,
+        "handler": _handle_stats,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "by_worker": {
+                    "type": "boolean",
+                    "description": "Include per-worker first-pass acceptance and pass/fail scorecards.",
+                },
+                "root": _ROOT_PROP,
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cartable_verify_grants",
+        "description": "Verify cryptographic git signatures on commits and working-tree edits introducing grants, human receipts, post-grant contract edits, or approvers.md changes.",
+        "read_only": True,
+        "orchestrator_only": False,
+        "idempotent": True,
+        "handler": _handle_verify_grants,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "description": "Optional single card id to inspect."},
+                "base": {"type": "string", "description": "Optional git base ref (e.g. origin/main)."},
+                "allowed_signers": {
+                    "type": "string",
+                    "description": "Path to an out-of-repo SSH allowed_signers file.",
+                },
                 "root": _ROOT_PROP,
             },
             "additionalProperties": False,
@@ -643,8 +840,9 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "cartable_init",
-        "description": "Create cartable/cards/_template.md and cartable/memory/decisions.md if missing (requires --allow-mutations).",
+        "description": "Create cartable/cards/_template.md and cartable/memory/decisions.md if missing (requires --allow-mutations and orchestrator role).",
         "read_only": False,
+        "orchestrator_only": True,
         "idempotent": True,
         "handler": _handle_init,
         "inputSchema": {
@@ -655,8 +853,9 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "cartable_open",
-        "description": "Open a new draft card from the template (requires --allow-mutations).",
+        "description": "Open a new draft card from the template (requires --allow-mutations and orchestrator role).",
         "read_only": False,
+        "orchestrator_only": True,
         "idempotent": False,
         "handler": _handle_open,
         "inputSchema": {
@@ -675,9 +874,54 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "cartable_update",
+        "description": "Update non-permission fields and sections (title, repo, base, budget, memory, roles, outcome, scope, acceptance, context, rollback, decision) on an existing card (requires --allow-mutations and orchestrator role).",
+        "read_only": False,
+        "orchestrator_only": True,
+        "idempotent": False,
+        "handler": _handle_update,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string"},
+                "title": {"type": "string"},
+                "repo": {"type": "string"},
+                "base": {"type": "string"},
+                "budget": {"type": "string"},
+                "memory": {
+                    "type": "string",
+                    "description": '"written: <link>" or "not needed: <reason>" (empty clears it).',
+                },
+                "roles": {
+                    "type": "object",
+                    "properties": {
+                        "orchestrator": {"type": "string"},
+                        "planner": {"type": "string"},
+                        "worker": {"type": "string"},
+                        "verifier": {"type": "string"},
+                    },
+                    "additionalProperties": False,
+                },
+                "outcome": {"type": "string"},
+                "scope": {"type": "string"},
+                "acceptance": {"type": "string"},
+                "context": {"type": "string"},
+                "rollback": {"type": "string"},
+                "decision": {
+                    "type": "string",
+                    "description": "Appends a dated decision entry to ## Decisions.",
+                },
+                "root": _ROOT_PROP,
+            },
+            "required": ["card_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "cartable_receipt",
         "description": "Append a contract section-5 receipt for planner, worker, verifier, or orchestrator (requires --allow-mutations; human role refused).",
         "read_only": False,
+        "orchestrator_only": False,
         "idempotent": False,
         "handler": _handle_receipt,
         "inputSchema": {
@@ -686,6 +930,10 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "card_id": {"type": "string"},
                 "role": {"type": "string", "enum": list(AGENT_ROLES)},
                 "who": {"type": "string", "description": "Observed harness and model."},
+                "session": {
+                    "type": "string",
+                    "description": "Optional session or thread id proving worker and verifier ran in separate sessions.",
+                },
                 "base": {"type": "string"},
                 "result": {"type": "string"},
                 "did": {"type": "string"},
@@ -714,8 +962,9 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "cartable_status",
-        "description": "Move a card to a contract state as an agent role (requires --allow-mutations; enforces done verifier and memory gates).",
+        "description": "Move a card to a contract state as an agent role (requires --allow-mutations; enforces done verifier, session independence, and memory gates).",
         "read_only": False,
+        "orchestrator_only": False,
         "idempotent": False,
         "handler": _handle_status,
         "inputSchema": {
@@ -724,6 +973,10 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "card_id": {"type": "string"},
                 "state": {"type": "string", "enum": list(STATES)},
                 "as_role": {"type": "string", "enum": list(AGENT_ROLES)},
+                "strict_session": {
+                    "type": "boolean",
+                    "description": "Require explicit, distinct '- Session:' ids on worker and verifier receipts for done.",
+                },
                 "root": _ROOT_PROP,
             },
             "required": ["card_id", "state", "as_role"],
@@ -732,8 +985,9 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "cartable_claim",
-        "description": "Claim ownership of a card and move ready to in_progress (requires --allow-mutations).",
+        "description": "Claim ownership of a card and move ready to in_progress (requires --allow-mutations and orchestrator role).",
         "read_only": False,
+        "orchestrator_only": True,
         "idempotent": False,
         "handler": _handle_claim,
         "inputSchema": {
@@ -749,8 +1003,9 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "cartable_release",
-        "description": "Release ownership of a card held by owner (requires --allow-mutations).",
+        "description": "Release ownership of a card held by owner (requires --allow-mutations and orchestrator role).",
         "read_only": False,
+        "orchestrator_only": True,
         "idempotent": False,
         "handler": _handle_release,
         "inputSchema": {
@@ -769,22 +1024,29 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = (
 TOOLS_BY_NAME: dict[str, dict[str, Any]] = {spec["name"]: spec for spec in _TOOL_SPECS}
 
 
-def list_tools() -> list[dict[str, Any]]:
-    """Return MCP tool definitions with safety annotations."""
-    return [
-        {
-            "name": spec["name"],
-            "description": spec["description"],
-            "inputSchema": spec["inputSchema"],
-            "annotations": {
-                "readOnlyHint": spec["read_only"],
-                "destructiveHint": False,
-                "idempotentHint": spec["idempotent"],
-                "openWorldHint": False,
-            },
-        }
-        for spec in _TOOL_SPECS
-    ]
+def list_tools(config: ServerConfig | None = None) -> list[dict[str, Any]]:
+    """Return MCP tool definitions with safety annotations, filtered by ``config`` when given."""
+    tools: list[dict[str, Any]] = []
+    for spec in _TOOL_SPECS:
+        if config is not None:
+            if not spec["read_only"] and not config.allow_mutations:
+                continue
+            if spec["orchestrator_only"] and "orchestrator" not in config.allowed_roles:
+                continue
+        tools.append(
+            {
+                "name": spec["name"],
+                "description": spec["description"],
+                "inputSchema": spec["inputSchema"],
+                "annotations": {
+                    "readOnlyHint": spec["read_only"],
+                    "destructiveHint": False,
+                    "idempotentHint": spec["idempotent"],
+                    "openWorldHint": False,
+                },
+            }
+        )
+    return tools
 
 
 def run_tool(
@@ -884,7 +1146,7 @@ def handle_message(
     if method == "ping":
         return _response(req_id, {})
     if method == "tools/list":
-        return _response(req_id, {"tools": list_tools()})
+        return _response(req_id, {"tools": list_tools(cfg)})
     if method == "tools/call":
         try:
             return _response(req_id, _handle_tools_call(params, cfg))
@@ -952,7 +1214,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-mutations",
         action="store_true",
-        help="Enable write tools (init, open, receipt, status, claim, release). Grants stay human-only.",
+        help="Enable write tools (init, open, update, receipt, status, claim, release). Grants stay human-only.",
     )
     parser.add_argument(
         "--allowed-roles",

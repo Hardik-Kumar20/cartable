@@ -14,6 +14,10 @@ inputs:
     description: "Python version to set up (3.10 or newer)."
     required: false
     default: "3.12"
+  strict-session:
+    description: "Set to 'true' to require explicit, distinct '- Session:' ids on worker and verifier receipts for done cards."
+    required: false
+    default: "false"
   verify-grants:
     description: "Set to 'true' to also run `cartable verify-grants` on git history and working tree."
     required: false
@@ -23,7 +27,7 @@ inputs:
     required: false
     default: ""
   allowed-signers:
-    description: "Inline SSH allowed_signers content (recommended from a GitHub Actions secret)."
+    description: "Inline SSH allowed_signers content (recommended from a GitHub Actions variable or secret)."
     required: false
     default: ""
   allowed-signers-file:
@@ -45,10 +49,14 @@ runs:
         CARTABLE_ACTION_PATH: ${{ github.action_path }}
         CARTABLE_ROOT: ${{ inputs.root }}
         CARTABLE_CARD_ID: ${{ inputs.card-id }}
+        CARTABLE_STRICT_SESSION: ${{ inputs.strict-session }}
       run: |
         set -euo pipefail
         export PYTHONPATH="${CARTABLE_ACTION_PATH}/cli${PYTHONPATH:+:${PYTHONPATH}}"
         args=("check" "--root" "${CARTABLE_ROOT}")
+        if [[ "${CARTABLE_STRICT_SESSION}" == "true" ]]; then
+          args+=("--strict-session")
+        fi
         if [[ -n "${CARTABLE_CARD_ID}" ]]; then
           args+=("${CARTABLE_CARD_ID}")
         fi

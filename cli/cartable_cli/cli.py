@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 
@@ -38,11 +39,13 @@ from cartable_cli.cards import (
     slugify,
     template_bytes,
     today,
+    update_card,
     validate_prefix,
 )
 from cartable_cli.check import Finding, check_text, done_problems, duplicate_findings
 from cartable_cli.errors import CartableError
 from cartable_cli.grants_guard import verify_grants
+from cartable_cli.stats import compute_stats, format_stats_table
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -91,6 +94,37 @@ def build_parser() -> argparse.ArgumentParser:
     )
     open_card.set_defaults(func=cmd_open)
 
+    update = sub.add_parser(
+        "update",
+        parents=[common],
+        help="update non-permission fields and sections of a card",
+    )
+    update.add_argument("card_id")
+    update.add_argument("--title", default=None, help="card title")
+    update.add_argument("--repo", default=None, help="repository name or path")
+    update.add_argument("--base", default=None, help="base branch or commit")
+    update.add_argument("--budget", default=None, help="time or retry budget")
+    update.add_argument(
+        "--memory",
+        default=None,
+        help='"written: <link>" or "not needed: <reason>" (empty string clears it)',
+    )
+    update.add_argument("--role-orchestrator", default=None, help="roles.orchestrator")
+    update.add_argument("--role-planner", default=None, help="roles.planner")
+    update.add_argument("--role-worker", default=None, help="roles.worker")
+    update.add_argument("--role-verifier", default=None, help="roles.verifier")
+    update.add_argument("--outcome", default=None, help="replace the Outcome section")
+    update.add_argument("--scope", default=None, help="replace the Scope section")
+    update.add_argument("--acceptance", default=None, help="replace the Acceptance section")
+    update.add_argument("--context", default=None, help="replace the Context section")
+    update.add_argument("--rollback", default=None, help="replace the Rollback section")
+    update.add_argument(
+        "--decision",
+        default=None,
+        help="append a dated entry to the Decisions section",
+    )
+    update.set_defaults(func=cmd_update)
+
     listing = sub.add_parser("list", parents=[common], help="list card id, status, and title")
     listing.add_argument("--status", choices=STATES, help="keep cards in this state")
     listing.set_defaults(func=cmd_list)
@@ -107,6 +141,11 @@ def build_parser() -> argparse.ArgumentParser:
     receipt.add_argument("card_id")
     receipt.add_argument("--role", required=True, choices=ROLES)
     receipt.add_argument("--who", required=True, help="harness, model, or person, as observed")
+    receipt.add_argument(
+        "--session",
+        default="",
+        help="optional session or thread id to prove verification ran in a separate session",
+    )
     receipt.add_argument("--base", default="", help="branch or commit the work started from")
     receipt.add_argument("--result", default="", help="commit, pull request, or artifact")
     receipt.add_argument("--did", default="", help="what changed, in one or two lines")
@@ -142,6 +181,11 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("card_id")
     status.add_argument("state", choices=STATES)
     status.add_argument("--as", dest="role", required=True, choices=ROLES)
+    status.add_argument(
+        "--strict-session",
+        action="store_true",
+        help="require explicit, distinct '- Session:' ids on worker and verifier receipts for done",
+    )
     status.set_defaults(func=cmd_status)
 
     claim = sub.add_parser(
@@ -168,12 +212,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="lint cards; exit non-zero and print file:line on error",
     )
     check.add_argument("card_id", nargs="?", help="one card; default is every card")
+    check.add_argument(
+        "--strict-session",
+        action="store_true",
+        help="require explicit, distinct '- Session:' ids on worker and verifier receipts for done cards",
+    )
     check.set_defaults(func=cmd_check)
 
     vgrants = sub.add_parser(
         "verify-grants",
         parents=[common],
-        help="verify cryptographic git signatures on commits that add grants or human receipts",
+        help="verify cryptographic git signatures on commits that add grants, human receipts, or approver edits",
     )
     vgrants.add_argument("card_id", nargs="?", help="one card; default is every card")
     vgrants.add_argument(
@@ -192,6 +241,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="allow --allowed-signers inside the repo (unsafe if agents can edit it)",
     )
     vgrants.set_defaults(func=cmd_verify_grants)
+
+    stats = sub.add_parser(
+        "stats",
+        parents=[common],
+        help="print field-report counts from cartable/cards/ (counts only by default)",
+    )
+    stats.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="output machine-readable JSON",
+    )
+    stats.add_argument(
+        "--by-worker",
+        action="store_true",
+        help="include per-worker scorecards (first-pass acceptance and verified pass/fail counts)",
+    )
+    stats.set_defaults(func=cmd_stats)
     return parser
 
 
@@ -252,6 +319,40 @@ def cmd_open(args: argparse.Namespace) -> None:
         if not outcome:
             raise CartableError("outcome is empty")
         doc.set_section("Outcome", outcome)
+    save_document(doc, path)
+    print(display_path(path))
+
+
+def cmd_update(args: argparse.Namespace) -> None:
+    _project, cartable = resolve_layout(args.root)
+    path = find_card(cartable, args.card_id)
+    doc = load_document(path)
+    roles: dict[str, str] = {}
+    for key, attr in (
+        ("orchestrator", "role_orchestrator"),
+        ("planner", "role_planner"),
+        ("worker", "role_worker"),
+        ("verifier", "role_verifier"),
+    ):
+        val = getattr(args, attr)
+        if val is not None:
+            roles[key] = val
+    update_card(
+        doc,
+        title=args.title,
+        repo=args.repo,
+        base=args.base,
+        budget=args.budget,
+        memory=args.memory,
+        roles=roles or None,
+        outcome=args.outcome,
+        scope=args.scope,
+        acceptance=args.acceptance,
+        context=args.context,
+        rollback=args.rollback,
+        decision=args.decision,
+        day=today(),
+    )
     save_document(doc, path)
     print(display_path(path))
 
@@ -319,6 +420,7 @@ def cmd_receipt(args: argparse.Namespace) -> None:
     block = render_receipt(
         role=args.role,
         who=who,
+        session=one_line(args.session),
         base=one_line(args.base),
         result=one_line(args.result),
         did=one_line(args.did),
@@ -375,7 +477,7 @@ def cmd_status(args: argparse.Namespace) -> None:
     path = find_card(cartable, args.card_id)
     doc = load_document(path)
     if args.state == "done":
-        problems = done_problems(doc.text())
+        problems = done_problems(doc.text(), strict_session=args.strict_session)
         if problems:
             raise CartableError("refusing done: " + "; ".join(problems))
     doc.set_scalar("status", args.state)
@@ -453,6 +555,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 path,
                 text.replace("\r\n", "\n").replace("\r", "\n"),
                 approvers=allowed,
+                strict_session=args.strict_session,
             )
         )
     selected = {path.resolve() for path in paths}
@@ -480,6 +583,15 @@ def cmd_verify_grants(args: argparse.Namespace) -> int:
     for violation in report.violations:
         print(f"FAIL {violation.format()}", file=sys.stderr)
     return 0 if report.ok else 1
+
+
+def cmd_stats(args: argparse.Namespace) -> None:
+    _project, cartable = resolve_layout(args.root)
+    report = compute_stats(cartable, by_worker=args.by_worker)
+    if args.as_json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(format_stats_table(report))
 
 
 def open_prefix(explicit: str | None) -> str | None:

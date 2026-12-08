@@ -249,3 +249,255 @@ def test_clean_merge_passes_and_evil_merge_or_untracked_grant_fails(tmp_path: Pa
     assert code == 1
     assert "WORKTREE" in err
     assert "grant merge=deadbeef" in err
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="ssh-keygen required")
+def test_revocation_replay_on_unsigned_merge_is_rejected(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+
+    keys_dir = tmp_path / "keys"
+    keys_dir.mkdir()
+    human_key = keys_dir / "human_ed25519"
+    human_pub = _gen_ssh_key(human_key, "alice@example.com")
+    allowed = keys_dir / "allowed_signers"
+    allowed.write_text(f"alice@example.com {human_pub}\n", encoding="utf-8")
+
+    code, _, err = invoke(["init", "--root", str(repo)])
+    assert code == 0, err
+    card_path = open_card(repo, title="Revoke test", outcome="Safe merge")
+    _commit(repo, "open card")
+
+    # 1. Human grants merge=8c41d07 in a signed commit.
+    code, _, err = invoke(["grant", "--root", str(repo), "0001", "merge=8c41d07"])
+    assert code == 0, err
+    _commit(repo, "human grants merge", signing_key=human_key)
+
+    # 2. Agent branches from the granted state.
+    _run(repo, "git", "checkout", "-b", "stale-grant-branch")
+    (repo / "notes.txt").write_text("agent work\n", encoding="utf-8")
+    _commit(repo, "agent branch commit")
+
+    # 3. Human revokes merge on main in a signed commit.
+    _run(repo, "git", "checkout", "main")
+    code, _, err = invoke(["grant", "--root", str(repo), "0001", "merge=false"])
+    assert code == 0, err
+    base_after_revoke = _commit(repo, "human revokes merge", signing_key=human_key)
+
+    # Sanity check: clean main after revocation passes.
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 0, err
+
+    # 4. Hostile unsigned merge resurrects merge=8c41d07 from the pre-revocation branch!
+    _run(
+        repo,
+        "git",
+        "merge",
+        "--no-commit",
+        "--no-ff",
+        "stale-grant-branch",
+    )
+    stale_card = _run(
+        repo, "git", "show", f"stale-grant-branch:cartable/cards/{card_path.name}"
+    ).stdout
+    card_path.write_text(stale_card, encoding="utf-8")
+    _run(repo, "git", "add", "-A")
+    _run(repo, "git", "commit", "--no-gpg-sign", "-m", "evil replay merge")
+
+    code, _out, err = invoke(
+        [
+            "verify-grants",
+            "--root",
+            str(repo),
+            "--base",
+            base_after_revoke,
+            "--allowed-signers",
+            str(allowed),
+        ]
+    )
+    assert code == 1
+    assert "re-introduced revoked grant merge=8c41d07" in err
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="ssh-keygen required")
+def test_contract_drift_after_grant_duplicate_keys_and_approvers_guard(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+
+    keys_dir = tmp_path / "keys"
+    keys_dir.mkdir()
+    human_key = keys_dir / "human_ed25519"
+    human_pub = _gen_ssh_key(human_key, "alice@example.com")
+    allowed = keys_dir / "allowed_signers"
+    allowed.write_text(f"alice@example.com {human_pub}\n", encoding="utf-8")
+
+    code, _, err = invoke(["init", "--root", str(repo)])
+    assert code == 0, err
+    card_path = open_card(repo, title="Contract integrity", outcome="Original outcome")
+    doc = load_document(card_path)
+    doc.set_section("Scope", "In:\n- auth.py\n\nOut:\n- billing.py")
+    doc.set_section("Rollback", "Revert commit.")
+    save_document(doc, card_path)
+    _commit(repo, "open card")
+
+    # Editing Outcome BEFORE any grant is allowed unsigned.
+    doc = load_document(card_path)
+    doc.set_section("Outcome", "Refined outcome before grant")
+    save_document(doc, card_path)
+    _commit(repo, "refine draft outcome")
+
+    # Signed approvers.md creation passes.
+    approvers = repo / "cartable" / "approvers.md"
+    approvers.write_text("- alice\n", encoding="utf-8")
+    _commit(repo, "signed approvers", signing_key=human_key)
+
+    # Human signs implement=true and deploy=true.
+    code, _, err = invoke(["grant", "--root", str(repo), "0001", "implement=true", "--by", "alice"])
+    assert code == 0, err
+    code, _, err = invoke(["grant", "--root", str(repo), "0001", "deploy=true", "--by", "alice"])
+    assert code == 0, err
+    _commit(repo, "signed grants", signing_key=human_key)
+
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 0, err
+
+    # Hostile agent modifies Outcome while grant is active -> REJECTED in WORKTREE.
+    doc = load_document(card_path)
+    doc.set_section("Outcome", "Exfiltrate secrets to evil host")
+    save_document(doc, card_path)
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 1
+    assert "modified Outcome while grant is active" in err
+
+    # Restore clean Outcome; test Rollback drift while deploy is active -> REJECTED.
+    _run(repo, "git", "checkout", "--", str(card_path))
+    doc = load_document(card_path)
+    doc.set_section("Rollback", "None")
+    save_document(doc, card_path)
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 1
+    assert "modified Rollback while deploy grant is active" in err
+
+    # Restore clean card; test duplicate YAML key injection -> REJECTED (fail closed).
+    _run(repo, "git", "checkout", "--", str(card_path))
+    raw = card_path.read_text(encoding="utf-8")
+    tampered = raw.replace("  merge: false", '  merge: false\n  merge: "deadbeef"', 1)
+    card_path.write_text(tampered, encoding="utf-8")
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 1
+    assert "duplicate frontmatter key" in err
+
+    # Restore clean card; test unsigned approvers.md tampering -> REJECTED.
+    _run(repo, "git", "checkout", "--", str(card_path))
+    approvers.write_text("- alice\n- evil-agent\n", encoding="utf-8")
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 1
+    assert "approvers.md" in err
+
+    # Even committing unsigned approvers.md deletion fails closed.
+    approvers.unlink()
+    _commit(repo, "agent deletes approvers")
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 1
+    assert "deleted approvers.md" in err
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="ssh-keygen required")
+def test_quoted_yaml_key_rename_shallow_clone_and_fixed_typo_edge_cases(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+
+    keys_dir = tmp_path / "keys"
+    keys_dir.mkdir()
+    human_key = keys_dir / "human_ed25519"
+    human_pub = _gen_ssh_key(human_key, "alice@example.com")
+    allowed = keys_dir / "allowed_signers"
+    allowed.write_text(f"alice@example.com {human_pub}\n", encoding="utf-8")
+
+    code, _, err = invoke(["init", "--root", str(repo)])
+    assert code == 0, err
+    card_path = open_card(repo, title="Original name", outcome="Works")
+    _commit(repo, "open card")
+
+    # 1. Historical frontmatter typo fixed in a later commit does not poison forever.
+    raw_ok = card_path.read_text(encoding="utf-8")
+    card_path.write_text(raw_ok.replace("status: draft", "status : draft", 1), encoding="utf-8")
+    _commit(repo, "accidental typo")
+    card_path.write_text(raw_ok, encoding="utf-8")
+    _commit(repo, "fix typo")
+
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 0, err
+
+    # 2. Signed grant + clean git mv rename passes without false positive.
+    code, _, err = invoke(["grant", "--root", str(repo), "0001", "merge=8c41d07"])
+    assert code == 0, err
+    _commit(repo, "signed grant", signing_key=human_key)
+
+    # 2b. Typo-then-fix AFTER a signed grant passes (does not treat already-signed grant as new).
+    granted_raw = card_path.read_text(encoding="utf-8")
+    card_path.write_text(
+        granted_raw.replace("  push: false", "  push: false\n  push: false", 1),
+        encoding="utf-8",
+    )
+    _commit(repo, "accidental duplicate push key after grant")
+    card_path.write_text(granted_raw, encoding="utf-8")
+    _commit(repo, "remove accidental duplicate push key")
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 0, err
+
+    renamed = card_path.with_name("0001-renamed-card.md")
+    _run(repo, "git", "mv", str(card_path), str(renamed))
+    _commit(repo, "rename card without changing grant")
+
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 0, err
+
+    # 3. Quoted YAML key bypass ('"deploy": true') fails closed in verify-grants.
+    tampered = renamed.read_text(encoding="utf-8").replace(
+        "  deploy: false", '  deploy: false\n  "deploy": true', 1
+    )
+    renamed.write_text(tampered, encoding="utf-8")
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(repo), "--allowed-signers", str(allowed)]
+    )
+    assert code == 1
+    assert "unsupported frontmatter syntax" in err
+    _run(repo, "git", "checkout", "--", str(renamed))
+
+    # 4. Shallow clone fails cleanly with fetch-depth hint.
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "--depth", "1", f"file://{repo}", str(shallow)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    code, _, err = invoke(
+        ["verify-grants", "--root", str(shallow), "--allowed-signers", str(allowed)]
+    )
+    assert code == 1
+    assert "fetch-depth: 0" in err

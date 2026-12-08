@@ -8,6 +8,7 @@ from pathlib import Path
 from cartable_cli.cards import (
     STATES,
     card_id_from_name,
+    comment_integrity_problems,
     grant_value_ok,
     has_content,
     is_granted,
@@ -16,6 +17,7 @@ from cartable_cli.cards import (
     load_document,
     memory_ok,
     section_info,
+    verifier_session_problems,
     verifier_yes_after_last_worker,
 )
 from cartable_cli.errors import CartableError
@@ -36,12 +38,17 @@ class Finding:
         return f"{shown}:{self.line}: {self.message}"
 
 
-def done_problems(text: str) -> list[str]:
+def done_problems(text: str, *, strict_session: bool = False) -> list[str]:
     doc = Document.parse(text)
-    problems: list[str] = []
-    if not verifier_yes_after_last_worker(iter_receipts(text)):
+    receipts = iter_receipts(text)
+    problems: list[str] = [msg for _line, msg in comment_integrity_problems(text)]
+    if not verifier_yes_after_last_worker(receipts):
         problems.append(
             "no verifier receipt with verified=yes after the last worker receipt"
+        )
+    else:
+        problems.extend(
+            verifier_session_problems(receipts, require_session=strict_session)
         )
     if not memory_ok(doc.value("memory", default="")):
         problems.append('memory must be "written: …" or "not needed: …"')
@@ -91,12 +98,23 @@ def duplicate_findings(paths: list[Path]) -> list[Finding]:
 
 
 def check_text(
-    path: Path, text: str, approvers: set[str] | None = None
+    path: Path,
+    text: str,
+    approvers: set[str] | None = None,
+    *,
+    strict_session: bool = False,
 ) -> list[Finding]:
     try:
         doc = Document.parse(text)
     except CartableError as exc:
-        return [Finding(path, 1, str(exc))]
+        msg = str(exc)
+        line = 1
+        if "(line " in msg and msg.endswith(")"):
+            try:
+                line = int(msg.rsplit("(line ", 1)[1][:-1])
+            except ValueError:
+                line = 1
+        return [Finding(path, line, msg)]
 
     findings: list[Finding] = []
     status_field = doc.scalar("status")
@@ -147,6 +165,9 @@ def check_text(
         if not exempt and not has_content(body, structured=structured):
             findings.append(Finding(path, line + 1, f"{section.lower()} is empty"))
 
+    for c_line, c_msg in comment_integrity_problems(text):
+        findings.append(Finding(path, c_line, c_msg))
+
     receipts = iter_receipts(text)
     for receipt in receipts:
         line = (receipt.state_line if receipt.state_line is not None else receipt.start) + 1
@@ -186,8 +207,8 @@ def check_text(
             )
 
     if status == "done":
+        line = status_field.line + 1 if status_field is not None else 1
         if not verifier_yes_after_last_worker(receipts):
-            line = status_field.line + 1 if status_field is not None else 1
             findings.append(
                 Finding(
                     path,
@@ -196,13 +217,18 @@ def check_text(
                     "after the last worker receipt",
                 )
             )
+        else:
+            for problem in verifier_session_problems(
+                receipts, require_session=strict_session
+            ):
+                findings.append(Finding(path, line, f"done card: {problem}"))
         if not memory_ok(doc.value("memory", default="")):
             memory = doc.scalar("memory")
-            line = memory.line + 1 if memory is not None else 1
+            mem_line = memory.line + 1 if memory is not None else 1
             findings.append(
                 Finding(
                     path,
-                    line,
+                    mem_line,
                     'done card: memory must be "written: …" or "not needed: …"',
                 )
             )

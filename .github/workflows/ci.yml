@@ -26,8 +26,10 @@ jobs:
       - name: CLI tests
         working-directory: cli
         run: python -m pytest -q
-      - name: Lint Cartable cards
-        run: PYTHONPATH=cli python -m cartable_cli check
+      - name: Lint Cartable cards and print stats
+        run: |
+          PYTHONPATH=cli python -m cartable_cli check
+          PYTHONPATH=cli python -m cartable_cli stats --json
 
   action-smoke:
     runs-on: ubuntu-latest

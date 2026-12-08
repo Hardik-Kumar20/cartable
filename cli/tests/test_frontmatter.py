@@ -52,3 +52,91 @@ def test_setting_a_grant_preserves_the_inline_comment():
     assert "# draft | ready | in_progress | review | human_review | blocked | done" in rewritten
     assert rewritten.index("id:") < rewritten.index("status:") < rewritten.index("permissions:")
     assert rewritten.index("implement:") < rewritten.index("merge:") < rewritten.index("publish:")
+
+
+def test_duplicate_frontmatter_keys_are_rejected():
+    import pytest
+    from cartable_cli.errors import CartableError
+
+    dup_top = "---\nid: \"0001\"\nstatus: draft\nstatus: done\n---\n"
+    with pytest.raises(CartableError, match="duplicate frontmatter key 'status'"):
+        Document.parse(dup_top)
+
+    dup_nested = (
+        "---\n"
+        "id: \"0001\"\n"
+        "status: draft\n"
+        "permissions:\n"
+        "  merge: false\n"
+        "  merge: \"deadbeef\"\n"
+        "---\n"
+    )
+    with pytest.raises(CartableError, match="duplicate frontmatter key 'permissions.merge'"):
+        Document.parse(dup_nested)
+
+
+def test_empty_unquoted_scalars_are_editable_while_maps_stay_maps():
+    text = (
+        "---\n"
+        "id: \"0001\"\n"
+        "status: draft\n"
+        "owner:   # who drives it\n"
+        "roles:\n"
+        "  worker: \"\"\n"
+        "permissions:\n"
+        "  implement: false\n"
+        "memory:\n"
+        "---\n"
+        "\n## Outcome\n\nOk.\n"
+    )
+    doc = Document.parse(text)
+    assert doc.scalar("owner") is not None
+    assert not doc.scalar("owner").is_map
+    assert doc.value("owner") == ""
+    assert doc.scalar("memory") is not None
+    assert not doc.scalar("memory").is_map
+    assert doc.scalar("permissions").is_map
+    assert doc.scalar("roles").is_map
+
+    doc.set_scalar("owner", "alice")
+    doc.set_scalar("memory", "not needed: test")
+    rewritten = doc.text()
+    assert "owner: alice   # who drives it" in rewritten
+    assert 'memory: "not needed: test"' in rewritten
+
+
+def test_quoted_and_spaced_yaml_keys_fail_closed_while_list_items_pass():
+    import pytest
+    from cartable_cli.errors import CartableError
+
+    for bad_line in (
+        '  "deploy": true',
+        "  'deploy': true",
+        "  deploy : true",
+        "  {deploy: true}",
+    ):
+        text = (
+            "---\n"
+            'id: "0001"\n'
+            "status: draft\n"
+            "permissions:\n"
+            "  deploy: false\n"
+            f"{bad_line}\n"
+            "---\n"
+        )
+        with pytest.raises(CartableError, match="unsupported frontmatter syntax"):
+            Document.parse(text)
+
+    with_list = (
+        "---\n"
+        'id: "0001"\n'
+        "status: draft\n"
+        "links:\n"
+        "  - https://example.com/pr/1\n"
+        "permissions:\n"
+        "  deploy: false\n"
+        "---\n"
+    )
+    doc = Document.parse(with_list)
+    assert doc.value("id") == "0001"
+    assert doc.value("deploy", "permissions") is False

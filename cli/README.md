@@ -6,10 +6,11 @@ Python 3.10 or newer. The package has no runtime dependencies.
 
 ## Install
 
-From a checkout of this repository:
+Directly from GitHub (or from a local checkout):
 
 ```bash
-pip install ./cli
+pip install "git+https://github.com/iamsupersocks/cartable.git#subdirectory=cli"
+# or: pip install ./cli
 cartable --help
 ```
 
@@ -44,6 +45,18 @@ cartable open --prefix a --title "Rate limit login"
 CARTABLE_ID_PREFIX=b cartable open --title "Separate card"
 ```
 
+### update
+
+Update non-permission fields and sections of an existing card (`--title`, `--repo`, `--base`, `--budget`, `--memory`, `--role-orchestrator`, `--role-planner`, `--role-worker`, `--role-verifier`, `--outcome`, `--scope`, `--acceptance`, `--context`, `--rollback`, and `--decision`, which appends a dated entry to `## Decisions`). Permissions, status, id, and owner stay on their dedicated gated commands.
+
+```bash
+cartable update 0001 --repo acme/api --base main@3f2a91c \
+  --scope $'In:\n- POST /login\n\nOut:\n- Other routes' \
+  --acceptance '- [ ] Sixth attempt returns 429.' \
+  --decision "Key the limiter on the trusted proxy address — raw headers are forgeable."
+cartable update 0001 --memory "written: ../memory/decisions.md"
+```
+
 ### list
 
 Print `id`, `status`, and title, separated by tabs. `--status` keeps one state.
@@ -63,10 +76,11 @@ cartable show 0001
 
 ### receipt
 
-Append a receipt in the format of the contract, section 5. `--role` is `planner`, `worker`, `verifier`, `orchestrator`, or `human`. State keys are only `implemented`, `verified`, `published`, and `deployed`. Values are `yes`, `no`, `failed`, `unknown`, or `n/a`. Keys omitted from `--state` are written as `unknown`.
+Append a receipt in the format of the contract, section 5. `--role` is `planner`, `worker`, `verifier`, `orchestrator`, or `human`. Pass `--session <id>` to record a session or thread identifier so `status done` and `check` can reject self-verified cards where worker and verifier share the same session. State keys are only `implemented`, `verified`, `published`, and `deployed`. Values are `yes`, `no`, `failed`, `unknown`, or `n/a`. Keys omitted from `--state` are written as `unknown`.
 
 ```bash
 cartable receipt 0001 --role worker --who "Harness B, model Y" \
+  --session "thread-worker-1" \
   --base main@3f2a91c --result "commit 5be0e12" \
   --did "Added the login middleware and two integration tests." \
   --checks "make test → 212 passed" \
@@ -115,6 +129,7 @@ cartable status 0001 done --as orchestrator
 
 - the role is not `orchestrator` (a worker cannot close the card);
 - no verifier receipt has `verified=yes` after the last worker receipt;
+- the accepting verifier receipt shares a `- Session:` id with the last worker receipt (or omits `- Session:` when `--strict-session` is passed);
 - `memory` is not `written: <link>` or `not needed: <reason>`.
 
 The command exits non-zero and prints the reason.
@@ -139,19 +154,21 @@ cartable release 0001 --owner alice
 
 ### check
 
-Lint one card, or every card except `_template.md`. Exit status is non-zero when there is an error. Each error is `file:line: message`, suitable for CI.
+Lint one card, or every card except `_template.md`. Exit status is non-zero when there is an error. Each error is `file:line: message`, suitable for CI. Pass `--strict-session` to require explicit, distinct `- Session:` lines on worker and verifier receipts for `done` cards.
 
 ```bash
 cartable check
 cartable check 0001
+cartable check --strict-session
 ```
 
 Checks:
 
+- frontmatter parses cleanly with no duplicate keys;
 - `outcome`, `scope`, and `acceptance` exist; on any card that is not `draft`, they are non-empty (comments and empty template placeholders do not count);
 - `permissions` and `status` exist, and `status` is a contract state;
 - receipt state keys and values are in the sets above;
-- a `done` card satisfies the `done` rules above;
+- a `done` card satisfies the `done` rules above (including distinct worker/verifier sessions);
 - `deploy` granted means the Rollback section is non-empty;
 - two cards share an id (`0042` is not the same id as `a-0042`);
 - when `cartable/approvers.md` exists, a human receipt whose `Did` line records a grant other than `= false` has `Who` set to a name on that list, or to the historical value `human`. Without the file, `Who` is not checked.
@@ -160,14 +177,30 @@ A `draft` card is not failed for an empty outcome, scope, or acceptance.
 
 ### verify-grants
 
-Verify cryptographic git signatures (SSH `allowed_signers` or GPG) on every commit that introduces or modifies a permission grant (`permissions.<grant>`) or appends a `### Receipt — human` block, and fail closed on any uncommitted grant edit in the working tree.
+Verify cryptographic git signatures (SSH `allowed_signers` or GPG) on every commit (including full-history merges) and working-tree edit that:
+
+- introduces or modifies a permission grant (`permissions.<grant>`), or re-introduces a previously revoked grant on a merge commit;
+- appends or restores a `### Receipt — human` block;
+- modifies `## Outcome`, `## Scope`, or (when `deploy` is granted) `## Rollback` while a grant is active on the card;
+- creates, modifies, or deletes `cartable/approvers.md`; or
+- introduces unparseable or duplicate-key card frontmatter.
 
 ```bash
 cartable verify-grants --allowed-signers ~/.config/cartable/allowed_signers
 cartable verify-grants --base origin/main --allowed-signers ~/.config/cartable/allowed_signers
 ```
 
-Why this exists: plain Markdown files alone cannot stop an agent with direct disk write access from editing `permissions:` or forging a `--author` header. Keeping `allowed_signers` outside the repository (the command refuses an in-repo file unless `--allow-in-repo-signers` is explicitly passed) and signing human grant commits (`git commit -S`) closes that gap at level 0.
+Why this exists: plain Markdown files alone cannot stop an agent with direct disk write access from editing `permissions:`, tampering with `Outcome`/`Scope` after approval, replaying a revoked grant through a merge commit, or forging a `--author` header. Keeping `allowed_signers` outside the repository (the command refuses an in-repo file unless `--allow-in-repo-signers` is explicitly passed) and signing human grant commits (`git commit -S`) closes that gap at level 0.
+
+### stats
+
+Read `cartable/cards/*.md` and print the field-report summary table (cards by status, planner/worker/verifier coverage, refusals `verified=failed`, refused-then-done, worker changes, commit-bound grants, memory coverage, and median/p25/p75 days from first receipt to done). Counts only by default — no card titles, file names, people, or receipt prose leave the folder.
+
+```bash
+cartable stats
+cartable stats --json
+cartable stats --by-worker          # opt-in per-worker first-pass acceptance scorecard
+```
 
 ## Example cycle
 
@@ -230,15 +263,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0          # required when verify-grants is true
-      - uses: iamsupersocks/cartable@main
+      - uses: iamsupersocks/cartable@v0.4.0
         with:
           root: .
+          strict-session: "false" # optional: require distinct '- Session:' ids on done cards
           verify-grants: "true"   # optional: check SSH/GPG signatures on grants
           base: origin/${{ github.base_ref }}
-          allowed-signers: ${{ secrets.CARTABLE_ALLOWED_SIGNERS }}
+          allowed-signers: ${{ vars.CARTABLE_ALLOWED_SIGNERS }}
 ```
 
-For `cartable check` alone, omit `fetch-depth: 0`, `verify-grants`, `base`, and `allowed-signers`. When `allowed-signers` is passed inline (from a repository secret), the action writes it to a `0600` temporary file outside `$GITHUB_WORKSPACE` and deletes it on exit.
+For `cartable check` alone, omit `fetch-depth: 0`, `verify-grants`, `base`, and `allowed-signers`. Storing SSH public keys in a repository **variable** (`vars.CARTABLE_ALLOWED_SIGNERS`) works on fork pull requests too (`secrets.` is empty on external fork PRs); the action writes it to a `0600` temporary file outside `$GITHUB_WORKSPACE` and deletes it on exit.
 
 ## License
 
