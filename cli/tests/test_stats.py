@@ -282,3 +282,10 @@ def test_stats_does_not_miscredit_first_pass_and_names_broken_card(project: Path
     assert code != 0
     assert "card 0099" in err
     assert "secret-slug-title" not in err
+
+    # Non-UTF-8 card also omits the filename slug from stats errors.
+    bad.write_bytes(b"\xff\xfe\x00invalid")
+    code, _out, err = invoke(["--root", str(project), "stats"])
+    assert code != 0
+    assert "card 0099" in err
+    assert "secret-slug-title" not in err

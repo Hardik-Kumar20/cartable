@@ -89,7 +89,10 @@ def compute_stats(cartable: Path, *, by_worker: bool = False) -> dict[str, Any]:
             doc = load_document(path)
         except CartableError as exc:
             ident = card_id_from_name(path.name) or "unknown"
-            raise CartableError(f"card {ident}: {exc}") from exc
+            msg = str(exc).replace(path.name, f"card {ident}")
+            if not msg.startswith(f"card {ident}"):
+                msg = f"card {ident}: {msg}"
+            raise CartableError(msg) from exc
 
         status = str(doc.value("status", default="")).strip()
         if status in cards_by_status:

@@ -681,15 +681,22 @@ def _clean_section_body(value: str, section_name: str) -> str:
     return text.strip("\n")
 
 
+_RECEIPT_INLINE = re.compile(
+    r"###\s+Receipt\s+[—–-]\s+"
+    r"(?:planner|worker|verifier|orchestrator|human)\s+[—–-]\s+"
+    r"\d{4}-\d{2}-\d{2}\b"
+)
+
+
 def comment_integrity_problems(text: str) -> list[tuple[int, str]]:
     """Detect unterminated HTML comments or comments hiding concrete receipts."""
     normalised = text.replace("\r\n", "\n").replace("\r", "\n")
     problems: list[tuple[int, str]] = []
     for match in _COMMENT_RE.finditer(normalised):
-        comment_body = match.group(0)
+        inner = match.group(0)[4:-3]
         start_line = normalised.count("\n", 0, match.start()) + 1
-        for offset, line in enumerate(comment_body.splitlines()):
-            if _RECEIPT_HEAD.match(line.strip()):
+        for offset, line in enumerate(inner.splitlines()):
+            if _RECEIPT_INLINE.search(line):
                 problems.append(
                     (
                         start_line + offset,

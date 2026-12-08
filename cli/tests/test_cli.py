@@ -735,13 +735,18 @@ def test_html_comment_smuggling_cannot_hide_receipts(project: Path, monkeypatch)
     assert code != 0
     assert "after the last worker receipt" in err
 
-    # Even if someone edits the file directly to comment out a concrete receipt, check and done fail.
+    # Even if someone edits the file directly to comment out a concrete receipt, check and done fail
+    # (multi-line, same-line opening, and single-line comment variants).
     raw = path.read_text(encoding="utf-8")
-    tampered = raw + "\n<!--\n### Receipt — worker — 2026-12-08\n- Who: hidden\n-->\n"
-    path.write_text(tampered, encoding="utf-8")
-    code, out, _err = invoke(["--root", str(project), "check", "0001"])
-    assert code != 0
-    assert "HTML comment hides a concrete receipt" in out
+    for snippet in (
+        "\n<!--\n### Receipt — worker — 2026-12-08\n- Who: hidden\n-->\n",
+        "\n<!-- ### Receipt — worker — 2026-12-08\n- Who: hidden\n-->\n",
+        "\n<!-- ### Receipt — worker — 2026-12-08 -->\n",
+    ):
+        path.write_text(raw + snippet, encoding="utf-8")
+        code, out, _err = invoke(["--root", str(project), "check", "0001"])
+        assert code != 0, f"failed to flag snippet: {snippet!r}"
+        assert "HTML comment hides a concrete receipt" in out
 
     # Unterminated comment also fails check.
     path.write_text(raw + "\n<!-- unterminated\n", encoding="utf-8")
